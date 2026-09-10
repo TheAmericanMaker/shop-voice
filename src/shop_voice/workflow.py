@@ -17,9 +17,10 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+import boto3
 from strands import Agent, tool
 from strands.hooks import BeforeToolCallEvent, HookProvider, HookRegistry
-from strands.models import Model
+from strands.models import BedrockModel, Model
 from strands.session import FileSessionManager
 
 from shop_voice.domain import (
@@ -40,6 +41,27 @@ SESSION_ID = "shop-voice-session"
 AGENT_ID_PREFIX = "shop-voice"
 WORKFLOW_PROVIDER = "deterministic-workflow"
 WORKFLOW_MODEL_ID = "deterministic-workflow-model"
+BEDROCK_WORKFLOW_PROVIDER = "bedrock-workflow"
+BEDROCK_MODEL_ID = "amazon.nova-lite-v1:0"
+DEFAULT_AWS_REGION = "us-east-1"
+
+_WORKFLOW_PROVIDERS = frozenset({WORKFLOW_PROVIDER, BEDROCK_WORKFLOW_PROVIDER})
+
+WORKFLOW_SYSTEM_PROMPT = """You are Shop Voice, a voice assistant for a small production shop.
+Use tools for every factual claim. Do not calculate or invent shop facts yourself.
+Extract only what the customer message states; the intake tool validates it.
+Call these tools exactly once and in this order:
+1. intake_customer_request with the fields extracted from the customer message
+2. list_active_orders
+3. get_inventory
+4. get_machine_capacity
+5. analyze_shop_blockers
+6. propose_schedule
+7. draft_communications using the exact content_hash from propose_schedule
+8. apply_production_plan using that same exact content_hash
+Do not ask for approval in prose; the apply tool has a human interrupt.
+If the tool is rejected, do not retry it. Report the rejection and stop.
+"""
 
 
 class ApprovalRequired(RuntimeError):
@@ -421,13 +443,23 @@ class DeterministicWorkflowModel(Model):
         }
 
 
-def _agent_id_for(*, provider: str, model_id: str, proposal_hash: str, scenario: str) -> str:
+def _agent_id_for(
+    *,
+    provider: str,
+    model_id: str,
+    proposal_hash: str,
+    scenario: str,
+    aws_profile: str | None = None,
+    aws_region: str | None = None,
+) -> str:
     configuration = json.dumps(
         {
             "provider": provider,
             "model_id": model_id,
             "proposal_hash": proposal_hash,
             "scenario": scenario,
+            "aws_profile": aws_profile,
+            "aws_region": aws_region,
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -436,24 +468,65 @@ def _agent_id_for(*, provider: str, model_id: str, proposal_hash: str, scenario:
     return f"{AGENT_ID_PREFIX}-{digest}"
 
 
+def _configured_model(
+    *,
+    provider: str,
+    model_id: str,
+    aws_profile: str | None,
+    aws_region: str | None,
+) -> Model:
+    """Build the explicitly configured workflow model for a provider.
+
+    The deterministic model drives the judge-facing demo without credentials;
+    the Bedrock model runs the judged live evidence path. The provider is
+    always explicit, never inferred from what happens to be available.
+    """
+    if provider == WORKFLOW_PROVIDER:
+        if model_id != WORKFLOW_MODEL_ID:
+            raise ValueError("Deterministic workflow requires deterministic-workflow-model")
+        return DeterministicWorkflowModel(rush_order_extraction())
+    if provider == BEDROCK_WORKFLOW_PROVIDER:
+        if not aws_profile:
+            raise ValueError("Bedrock requires an explicit AWS profile")
+        if not aws_region:
+            raise ValueError("Bedrock requires an explicit AWS region")
+        session = boto3.Session(profile_name=aws_profile, region_name=aws_region)
+        return BedrockModel(
+            boto_session=session,
+            model_id=model_id,
+            max_tokens=4096,
+            temperature=0,
+        )
+    raise ValueError(f"Unsupported workflow provider: {provider}")
+
+
 def _build_agent(
     runtime_dir: Path,
     service: ShopService,
     proposal_hash: str,
     *,
+    provider: str,
+    model_id: str,
+    aws_profile: str | None,
+    aws_region: str | None,
     agent_id: str,
     target_order_id: str,
     scenario: str,
 ) -> Agent:
-    model = DeterministicWorkflowModel(rush_order_extraction())
+    model = _configured_model(
+        provider=provider,
+        model_id=model_id,
+        aws_profile=aws_profile,
+        aws_region=aws_region,
+    )
     session_manager = FileSessionManager(SESSION_ID, storage_dir=str(runtime_dir))
     return Agent(
         model=model,
         tools=build_strands_tools(service),
         system_prompt=(
-            "You are Shop Voice, a voice assistant for a small production shop."
-            " Read real shop state through your tools, propose a coordinated plan,"
-            " and never apply schedule or procurement changes without human approval."
+            WORKFLOW_SYSTEM_PROMPT
+            if provider in _WORKFLOW_PROVIDERS
+            else "Apply only the supplied persisted production proposal."
         ),
         agent_id=agent_id,
         session_manager=session_manager,
@@ -461,7 +534,14 @@ def _build_agent(
     )
 
 
-def run_workflow(runtime_dir: Path) -> dict[str, object]:
+def run_workflow(
+    runtime_dir: Path,
+    *,
+    provider: str = WORKFLOW_PROVIDER,
+    model_id: str = WORKFLOW_MODEL_ID,
+    aws_profile: str | None = None,
+    aws_region: str | None = None,
+) -> dict[str, object]:
     """Start: run the eight-tool loop to the interrupt, persist the checkpoint."""
     runtime_dir.mkdir(parents=True, exist_ok=True)
     db_path = runtime_dir / "shop.db"
@@ -472,22 +552,37 @@ def run_workflow(runtime_dir: Path) -> dict[str, object]:
     service = ShopService(store)
     extraction = rush_order_extraction()
     agent_id = _agent_id_for(
-        provider=WORKFLOW_PROVIDER,
-        model_id=WORKFLOW_MODEL_ID,
+        provider=provider,
+        model_id=model_id,
         proposal_hash="pending",
         scenario="rush-order",
+        aws_profile=aws_profile,
+        aws_region=aws_region,
     )
     agent = _build_agent(
         runtime_dir,
         service,
         "pending",
+        provider=provider,
+        model_id=model_id,
+        aws_profile=aws_profile,
+        aws_region=aws_region,
         agent_id=agent_id,
         target_order_id=extraction.order_id,
         scenario="rush-order",
     )
     prompt = (
-        "A customer called in a rush order. Take the request, read the shop,"
-        " find the blockers, propose a coordinated plan, and prepare to apply it."
+        "A customer called in a rush order: 90 embroidered caps by Friday,"
+        " rush priority."
+        f" Assign it order id {extraction.order_id}."
+        " Available catalog product codes: CAP-EMB, POLO-EMB."
+        " The shop calendar uses weekday names only: Monday, Tuesday,"
+        " Wednesday, Thursday, Friday."
+        " Extract the product code, quantity, requested completion day as a"
+        " weekday name (here: Friday), and a 1-100 rush priority from the"
+        " message, then call intake_customer_request with exactly those"
+        " fields. Then execute the complete workflow for the new order"
+        " through the remaining tools, ending with apply_production_plan."
     )
     result = agent(prompt)
     interrupts = list(result.interrupts or [])
@@ -512,8 +607,10 @@ def run_workflow(runtime_dir: Path) -> dict[str, object]:
         "session_id": SESSION_ID,
         "start_process_id": os.getpid(),
         "digest_at_interrupt": digest_at_interrupt,
-        "provider": WORKFLOW_PROVIDER,
-        "model_id": WORKFLOW_MODEL_ID,
+        "provider": provider,
+        "model_id": model_id,
+        "aws_profile": aws_profile,
+        "aws_region": aws_region,
     }
     checkpoint_path = runtime_dir / "checkpoint.json"
     checkpoint_path.write_text(json.dumps(checkpoint, indent=2, sort_keys=True) + "\n")
@@ -534,10 +631,18 @@ def resume_workflow(runtime_dir: Path, decision: str) -> dict[str, object]:
         raise ValueError("Domain state changed after the interrupt checkpoint")
     if os.getpid() == checkpoint["start_process_id"]:
         raise RuntimeError("Resume did not cross a process boundary")
+    provider = str(checkpoint["provider"])
+    model_id = str(checkpoint["model_id"])
+    aws_profile = checkpoint.get("aws_profile")
+    aws_region = checkpoint.get("aws_region")
     agent = _build_agent(
         runtime_dir,
         service,
         proposal_hash,
+        provider=provider,
+        model_id=model_id,
+        aws_profile=aws_profile if isinstance(aws_profile, str) else None,
+        aws_region=aws_region if isinstance(aws_region, str) else None,
         agent_id=str(checkpoint["agent_id"]),
         target_order_id=str(checkpoint["target_order_id"]),
         scenario=str(checkpoint["scenario"]),
@@ -560,4 +665,5 @@ def resume_workflow(runtime_dir: Path, decision: str) -> dict[str, object]:
         "final_state_revision": state.revision,
         "plan_applied_count": len(applied),
         "decision": decision,
+        "resume_process_id": os.getpid(),
     }

@@ -50,8 +50,10 @@ pre { background: #0b1220; padding: .8rem; border-radius: 8px; overflow-x: auto;
   <p class="agent">Shop Voice: Tell me about the rush order.</p>
 </div>
 <div class="card">
+  <label class="muted"><input type="checkbox" id="noise"> Machines running (push-to-talk + typed input)</label>
+  <p class="muted" id="noise-hint" hidden>Hold the mic button while you speak. In a loud shop, type instead — the approval step is always on-screen.</p>
   <button id="mic">🎤 Speak</button>
-  <input id="typed" placeholder="or type: 30 caps by Friday, rush" size="40">
+  <input id="typed" placeholder="or type: 90 caps by Friday, rush" size="40">
   <button id="send">Send</button>
 </div>
 <div class="card" id="status">
@@ -112,8 +114,21 @@ $('mic').onclick = () => {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) { say('agent', 'Shop Voice: speech is not available here; type instead.'); return; }
   const rec = new SpeechRecognition();
+  rec.continuous = false;
+  rec.interimResults = false;
   rec.onresult = (e) => start(e.results[0][0].transcript);
+  rec.onerror = (e) => {
+    if (e.error === 'not-allowed' || e.error === 'no-speech') {
+      say('agent', 'Shop Voice: could not hear you. Type the order instead.');
+    }
+  };
   rec.start();
+};
+$('noise').onchange = () => {
+  $('noise-hint').hidden = !$('noise').checked;
+  say('agent', $('noise').checked
+    ? 'Shop Voice: noise mode on. Hold the mic button while you speak, or type.'
+    : 'Shop Voice: noise mode off.');
 };
 </script>
 </body>

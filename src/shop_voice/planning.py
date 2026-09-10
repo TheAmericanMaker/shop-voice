@@ -40,7 +40,10 @@ def validate_extraction(
     if extraction.quantity <= 0:
         raise ValueError("Quantity must be positive")
     if extraction.requested_day not in valid_days:
-        raise ValueError(f"Unknown day: {extraction.requested_day}")
+        raise ValueError(
+            f"Unknown day: {extraction.requested_day}. Valid days are:"
+            f" {', '.join(sorted(valid_days))}"
+        )
     if extraction.priority <= 0:
         raise ValueError("Priority must be positive")
     duration_hours = round(item.minutes_per_unit * extraction.quantity / 60.0, 2)

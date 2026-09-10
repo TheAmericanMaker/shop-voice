@@ -1,0 +1,22 @@
+{
+  "audit_event_types": [
+    "scenario_initialized",
+    "request_intake",
+    "proposal_created",
+    "approval_rejected"
+  ],
+  "aws_region": "us-east-1",
+  "decision": "reject",
+  "final_state_revision": 1,
+  "final_stop_reason": "end_turn",
+  "interrupt_name": "shop-voice-apply-plan",
+  "model_id": "amazon.nova-lite-v1:0",
+  "plan_applied_count": 0,
+  "process_boundary_proven": true,
+  "proposal_hash": "3ac965859031098c73eb25ef56d724b0ea2080853961e8957856cef91848b785",
+  "provider": "bedrock-workflow",
+  "recorded_at": "2026-09-10T23:33:44.727155Z",
+  "resume_process_id": 1019807,
+  "start_process_id": 1019785,
+  "workflow_passed": true
+}
