@@ -41,6 +41,14 @@ pre { background: #0b1220; padding: .8rem; border-radius: 8px; overflow-x: auto;
 .voice { color: #93c5fd; }
 .agent { color: #86efac; }
 .muted { color: #94a3b8; }
+.carousel { display: flex; gap: .6rem; overflow-x: auto; padding-bottom: .4rem; }
+.tile { min-width: 200px; background: #0b1220; border: 1px solid #334155;
+        border-radius: 8px; padding: .7rem; }
+.tile h3 { margin: 0 0 .4rem; font-size: .85rem; color: #93c5fd; }
+.tile p { margin: 0; font-size: .8rem; }
+.badge { display: inline-block; background: #7c2d12; color: #fdba74; border-radius: 6px;
+         padding: .1rem .5rem; font-size: .75rem; margin-right: .3rem; }
+.badge.ok { background: #14532d; color: #86efac; }
 </style>
 </head>
 <body>
@@ -51,6 +59,7 @@ pre { background: #0b1220; padding: .8rem; border-radius: 8px; overflow-x: auto;
 </div>
 <div class="card">
   <label class="muted"><input type="checkbox" id="noise"> Machines running (push-to-talk + typed input)</label>
+  <label class="muted"><input type="checkbox" id="mute"> Mute voice replies</label>
   <p class="muted" id="noise-hint" hidden>Hold the mic button while you speak. In a loud shop, type instead — the approval step is always on-screen.</p>
   <button id="mic">🎤 Speak</button>
   <input id="typed" placeholder="or type: 90 caps by Friday, rush" size="40">
@@ -61,7 +70,8 @@ pre { background: #0b1220; padding: .8rem; border-radius: 8px; overflow-x: auto;
 </div>
 <div class="card" id="proposal" hidden>
   <h2>Proposal</h2>
-  <pre id="proposal-body"></pre>
+  <div class="carousel" id="proposal-cards"></div>
+  <pre id="proposal-body" hidden></pre>
   <button id="approve" class="secondary">Approve</button>
   <button id="reject" class="danger">Reject</button>
 </div>
@@ -71,11 +81,18 @@ pre { background: #0b1220; padding: .8rem; border-radius: 8px; overflow-x: auto;
 </div>
 <script>
 const $ = (id) => document.getElementById(id);
-const say = (who, text) => {
+const speak = (text) => {
+  if ($('mute').checked || !('speechSynthesis' in window)) return;
+  const u = new SpeechSynthesisUtterance(text);
+  u.rate = 1.05;
+  speechSynthesis.speak(u);
+};
+const say = (who, text, spoken) => {
   const p = document.createElement('p');
   p.className = who;
   p.textContent = text;
   $('transcript').appendChild(p);
+  if (spoken) speak(text);
 };
 const post = async (path, body) => {
   const r = await fetch(path, {
@@ -85,22 +102,52 @@ const post = async (path, body) => {
   });
   return r.json();
 };
+const tile = (title, lines) => {
+  const d = document.createElement('div');
+  d.className = 'tile';
+  const h = document.createElement('h3');
+  h.textContent = title;
+  d.appendChild(h);
+  for (const line of lines) {
+    const p = document.createElement('p');
+    p.textContent = line;
+    d.appendChild(p);
+  }
+  return d;
+};
+const renderProposal = (p) => {
+  const box = $('proposal-cards');
+  box.innerHTML = '';
+  box.appendChild(tile('Order', [p.target_order_id + ' — base revision ' + p.base_revision]));
+  box.appendChild(tile('Blockers', p.evidence.map((b) => b.kind + ': ' + b.detail)));
+  box.appendChild(tile('Schedule changes', p.schedule_changes.map((c) =>
+    c.order_id + ' → ' + c.machine_id + ' on ' + c.day + ' (' + c.hours + 'h)')));
+  box.appendChild(tile('Procurement', p.procurement_actions.map((a) =>
+    a.quantity + ' × ' + a.material_id)));
+  box.appendChild(tile('Drafts (unsent)', p.communication_drafts.map((d) =>
+    d.audience + ': ' + d.subject)));
+  box.appendChild(tile('Proposal hash', [p.proposal_hash.slice(0, 12) + '…']));
+  $('proposal-body').textContent = JSON.stringify(p, null, 2);
+};
 const start = async (text) => {
   say('voice', 'You: ' + text);
   $('status').innerHTML = '<p>Running the workflow…</p>';
   const r = await post('/api/start', { text });
   if (r.error) { $('status').innerHTML = '<p class="muted">' + r.error + '</p>'; return; }
-  say('agent', 'Shop Voice: I found blockers and cut a proposal. Review it below.');
+  const blockers = r.proposal.evidence.map((b) => b.kind.replace('_', ' ')).join(' and ');
+  const spoken = 'I found ' + blockers + ' and cut a proposal. Review it on screen.';
+  say('agent', 'Shop Voice: I found ' + blockers + ' and cut a proposal. Review it below.', spoken);
   $('proposal').hidden = false;
-  $('proposal-body').textContent = JSON.stringify(r.proposal, null, 2);
+  renderProposal(r.proposal);
   $('status').innerHTML = '<p>Interrupt raised. Approve or reject the exact proposal.</p>';
 };
 const decide = async (decision) => {
   const r = await post('/api/decide', { decision });
   if (r.error) { $('status').innerHTML = '<p class="muted">' + r.error + '</p>'; return; }
-  say('agent', 'Shop Voice: ' + (decision === 'approve'
+  const spoken = decision === 'approve'
     ? 'Approved. The exact reviewed plan was applied once.'
-    : 'Rejected. The shop is unchanged.'));
+    : 'Rejected. The shop is unchanged.';
+  say('agent', 'Shop Voice: ' + spoken, spoken);
   $('status').innerHTML = '<p>Final revision: ' + r.final_state_revision
     + ' — plans applied: ' + r.plan_applied_count + '</p>';
   $('audit').hidden = false;
