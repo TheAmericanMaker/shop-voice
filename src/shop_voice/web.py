@@ -1,0 +1,269 @@
+"""Voice-simulation web app: the Alexa+ simulated experience.
+
+A single-page app that simulates a voice conversation with Shop Voice. The
+user speaks (or types) a rush order; the agent orchestrates the workflow and
+stops at the approval gate. The page shows the tool trail, the proposal, the
+interrupt, and the audit chain, with reject and approve paths.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from shop_voice.workflow import run_workflow
+
+INDEX_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shop Voice — Alexa+ simulated experience</title>
+<style>
+:root { color-scheme: dark; }
+body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0;
+       max-width: 720px; margin: 0 auto; padding: 1.5rem; }
+h1 { font-size: 1.4rem; }
+.card { background: #1e293b; border: 1px solid #334155; border-radius: 10px;
+        padding: 1rem; margin: 1rem 0; }
+button { background: #2563eb; color: white; border: 0; border-radius: 8px;
+         padding: .6rem 1.2rem; font-size: 1rem; cursor: pointer; margin-right: .5rem; }
+button.secondary { background: #475569; }
+button.danger { background: #b91c1c; }
+pre { background: #0b1220; padding: .8rem; border-radius: 8px; overflow-x: auto;
+      font-size: .8rem; white-space: pre-wrap; }
+.transcript { min-height: 4rem; }
+.voice { color: #93c5fd; }
+.agent { color: #86efac; }
+.muted { color: #94a3b8; }
+</style>
+</head>
+<body>
+<h1>Shop Voice</h1>
+<p class="muted">Alexa+ simulated experience — speak or type a rush order, then approve or reject the plan.</p>
+<div class="card transcript" id="transcript">
+  <p class="agent">Shop Voice: Tell me about the rush order.</p>
+</div>
+<div class="card">
+  <button id="mic">🎤 Speak</button>
+  <input id="typed" placeholder="or type: 30 caps by Friday, rush" size="40">
+  <button id="send">Send</button>
+</div>
+<div class="card" id="status">
+  <p class="muted">Idle. Start a request to run the workflow.</p>
+</div>
+<div class="card" id="proposal" hidden>
+  <h2>Proposal</h2>
+  <pre id="proposal-body"></pre>
+  <button id="approve" class="secondary">Approve</button>
+  <button id="reject" class="danger">Reject</button>
+</div>
+<div class="card" id="audit" hidden>
+  <h2>Audit trail</h2>
+  <pre id="audit-body"></pre>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const say = (who, text) => {
+  const p = document.createElement('p');
+  p.className = who;
+  p.textContent = text;
+  $('transcript').appendChild(p);
+};
+const post = async (path, body) => {
+  const r = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  return r.json();
+};
+const start = async (text) => {
+  say('voice', 'You: ' + text);
+  $('status').innerHTML = '<p>Running the workflow…</p>';
+  const r = await post('/api/start', { text });
+  if (r.error) { $('status').innerHTML = '<p class="muted">' + r.error + '</p>'; return; }
+  say('agent', 'Shop Voice: I found blockers and cut a proposal. Review it below.');
+  $('proposal').hidden = false;
+  $('proposal-body').textContent = JSON.stringify(r.proposal, null, 2);
+  $('status').innerHTML = '<p>Interrupt raised. Approve or reject the exact proposal.</p>';
+};
+const decide = async (decision) => {
+  const r = await post('/api/decide', { decision });
+  if (r.error) { $('status').innerHTML = '<p class="muted">' + r.error + '</p>'; return; }
+  say('agent', 'Shop Voice: ' + (decision === 'approve'
+    ? 'Approved. The exact reviewed plan was applied once.'
+    : 'Rejected. The shop is unchanged.'));
+  $('status').innerHTML = '<p>Final revision: ' + r.final_state_revision
+    + ' — plans applied: ' + r.plan_applied_count + '</p>';
+  $('audit').hidden = false;
+  $('audit-body').textContent = JSON.stringify(r.audit, null, 2);
+};
+$('send').onclick = () => { const t = $('typed').value.trim(); if (t) start(t); };
+$('typed').onkeydown = (e) => { if (e.key === 'Enter') { const t = $('typed').value.trim(); if (t) start(t); } };
+$('approve').onclick = () => decide('approve');
+$('reject').onclick = () => decide('reject');
+$('mic').onclick = () => {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognition) { say('agent', 'Shop Voice: speech is not available here; type instead.'); return; }
+  const rec = new SpeechRecognition();
+  rec.onresult = (e) => start(e.results[0][0].transcript);
+  rec.start();
+};
+</script>
+</body>
+</html>
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ShopVoice/0.1"
+
+    def _json(self, payload: dict, status: int = 200) -> None:
+        body = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        if self.path in ("/", "/index.html"):
+            body = INDEX_HTML.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self._json({"error": "not found"}, 404)
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length) or b"{}")
+        if self.path == "/api/start":
+            self._handle_start(payload)
+        elif self.path == "/api/decide":
+            self._handle_decide(payload)
+        else:
+            self._json({"error": "not found"}, 404)
+
+    def _handle_start(self, payload: dict) -> None:
+        runtime_dir = Path(self.server.runtime_dir)  # type: ignore[attr-defined]
+        try:
+            checkpoint = run_workflow(runtime_dir)
+            store = _load_store(runtime_dir)
+            proposal = store.load_proposal(str(checkpoint["proposal_hash"]))
+            if proposal is None:
+                raise RuntimeError("Interrupted proposal is not persisted")
+            self._json(
+                {
+                    "proposal": {
+                        "proposal_id": proposal.proposal_id,
+                        "proposal_hash": proposal.content_hash,
+                        "base_revision": proposal.base_revision,
+                        "target_order_id": proposal.target_order_id,
+                        "evidence": [
+                            {"kind": b.kind, "detail": b.detail} for b in proposal.evidence
+                        ],
+                        "schedule_changes": [
+                            {
+                                "day": c.day,
+                                "machine_id": c.machine_id,
+                                "order_id": c.order_id,
+                                "hours": c.hours,
+                            }
+                            for c in proposal.schedule_changes
+                        ],
+                        "procurement_actions": [
+                            {"material_id": a.material_id, "quantity": a.quantity}
+                            for a in proposal.procurement_actions
+                        ],
+                        "communication_drafts": [
+                            {"audience": d.audience, "subject": d.subject, "body": d.body}
+                            for d in proposal.communication_drafts
+                        ],
+                    },
+                    "interrupt_id": checkpoint["interrupt_id"],
+                }
+            )
+        except Exception as error:  # noqa: BLE001 — the UI shows the message
+            self._json({"error": str(error)}, 500)
+
+    def _handle_decide(self, payload: dict) -> None:
+        runtime_dir = Path(self.server.runtime_dir)  # type: ignore[attr-defined]
+        decision = payload.get("decision")
+        if decision not in {"approve", "reject"}:
+            self._json({"error": "decision must be approve or reject"}, 400)
+            return
+        try:
+            # The resume path must cross a real process boundary: run the
+            # resume CLI in a fresh interpreter.
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "shop_voice.resume_cli",
+                    str(runtime_dir),
+                    decision,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            if completed.returncode != 0:
+                self._json({"error": completed.stdout.strip()}, 409)
+                return
+            result = None
+            for line in completed.stdout.splitlines():
+                marker = "RESULT_JSON="
+                if marker in line:
+                    result = json.loads(line[line.index(marker) + len(marker) :])
+                    break
+            if result is None:
+                self._json({"error": "resume produced no result"}, 500)
+                return
+            store = _load_store(runtime_dir)
+            audit = [
+                {
+                    "sequence": e.sequence,
+                    "event_type": e.event_type,
+                    "proposal_hash": e.proposal_hash,
+                    "details": e.details,
+                }
+                for e in store.audit_events()
+            ]
+            self._json({**result, "audit": audit})
+        except Exception as error:  # noqa: BLE001
+            self._json({"error": str(error)}, 500)
+
+
+def _load_store(runtime_dir: Path):
+    from shop_voice.store import ShopStore
+
+    return ShopStore(runtime_dir / "shop.db")
+
+
+def main() -> None:
+    runtime_dir = Path(tempfile.mkdtemp(prefix="shop-voice-"))
+    port = int(os.environ.get("SHOP_VOICE_PORT", "8765"))
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.runtime_dir = str(runtime_dir)  # type: ignore[attr-defined]
+    print(f"Shop Voice demo on http://127.0.0.1:{port}")
+    print(f"Runtime dir: {runtime_dir}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
