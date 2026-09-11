@@ -13,6 +13,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
+import uuid
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -35,9 +37,9 @@ from shop_voice.planning import (
     create_production_plan,
     validate_extraction,
 )
-from shop_voice.store import ShopStore, StaleStateError
+from shop_voice.sessions import runtime_lock, validate_review_hash, validate_session_id
+from shop_voice.store import ShopStore
 
-SESSION_ID = "shop-voice-session"
 AGENT_ID_PREFIX = "shop-voice"
 WORKFLOW_PROVIDER = "deterministic-workflow"
 WORKFLOW_MODEL_ID = "deterministic-workflow-model"
@@ -72,7 +74,7 @@ class ApprovalRejected(RuntimeError):
     """Raised when the human rejected the exact proposal."""
 
 
-class ProposalIntegrityError(RuntimeError):
+class ProposalIntegrityError(ValueError):
     """Raised when proposal content differs from its claimed or reviewed hash."""
 
 
@@ -83,8 +85,13 @@ class StaleProposal(RuntimeError):
 class ShopService:
     """Narrow deterministic boundary exposed to the Strands agent."""
 
-    def __init__(self, store: ShopStore) -> None:
+    def __init__(
+        self, store: ShopStore, *, session_id: str | None = None, resuming: bool = False
+    ) -> None:
         self.store = store
+        self.session_id = session_id
+        self.resuming = resuming
+        self.accepted_result: dict | None = None
         self._proposals: dict[str, Any] = {}
 
     def intake_customer_request(
@@ -96,6 +103,8 @@ class ShopService:
         requested_day: str,
         priority: int,
     ) -> dict[str, object]:
+        if self.resuming:
+            raise ValueError("Intake is disabled while resuming a reviewed decision")
         state = self.store.load_state()
         valid_days = sorted({day for machine in state.machines.values() for day in machine.days})
         order = validate_extraction(
@@ -156,6 +165,8 @@ class ShopService:
         }
 
     def propose_schedule(self, target_order_id: str) -> dict[str, object]:
+        if self.resuming:
+            raise ValueError("New proposals are disabled while resuming a reviewed decision")
         proposal = create_production_plan(self.store.load_state(), target_order_id)
         self.store.save_proposal(proposal)
         self._proposals[proposal.content_hash] = proposal
@@ -189,36 +200,35 @@ class ShopService:
         }
 
     def apply_plan(self, proposal_hash: str) -> dict[str, object]:
-        proposal = self.get_proposal(proposal_hash)
-        result = apply_production_plan(self.store, proposal)
-        return {
-            "status": "applied",
-            "proposal_hash": result["proposal_hash"],
-            "applied_revision": result["applied_revision"],
-        }
+        result = self.accepted_result
+        if (
+            result is None
+            or result["proposal_hash"] != proposal_hash
+            or result["status"] != "applied"
+        ):
+            raise ApprovalRequired("No session-bound atomic approval receipt")
+        return dict(result)
 
 
-def apply_production_plan(store: ShopStore, proposal) -> dict[str, object]:
-    """Apply the approved plan exactly once, or refuse."""
-    calculated_hash = calculate_production_plan_hash(proposal)
-    expected_id = f"plan-{calculated_hash[:12]}"
-    if calculated_hash != proposal.content_hash or proposal.proposal_id != expected_id:
-        raise ProposalIntegrityError("Proposal content does not match its immutable identity")
-    decision = store.latest_decision(proposal.content_hash)
-    if decision is None:
-        raise ApprovalRequired(f"No decision for {proposal.content_hash}")
-    if decision.reviewed_hash != proposal.content_hash:
-        raise ProposalIntegrityError("Approval does not bind to the exact proposal hash")
-    if not decision.approved:
-        raise ApprovalRejected(f"Proposal {proposal.content_hash} was rejected")
-    try:
-        applied_revision = store.apply_approved_plan(proposal)
-    except StaleStateError as error:
-        raise StaleProposal(str(error)) from error
-    return {
-        "proposal_hash": proposal.content_hash,
-        "applied_revision": applied_revision,
-    }
+def apply_production_plan(
+    store: ShopStore, proposal, *, checkpoint=None, reviewed_hash=None, config=None
+) -> dict[str, object]:
+    """Trusted server/test entry point; no separate decision or deferred apply."""
+    validate_review_hash(reviewed_hash)
+    if (
+        calculate_production_plan_hash(proposal) != reviewed_hash
+        or proposal.content_hash != reviewed_hash
+    ):
+        raise ProposalIntegrityError("Proposal content differs from reviewed hash")
+    if checkpoint is None or config is None:
+        raise ValueError("A registered session and trusted configuration are required")
+    return store.decide_session(
+        checkpoint=checkpoint,
+        reviewed_hash=reviewed_hash,
+        decision="approve",
+        config=config,
+        actor="shop-owner",
+    )
 
 
 class ProductionPlanApprovalHook(HookProvider):
@@ -253,18 +263,11 @@ class ProductionPlanApprovalHook(HookProvider):
             "approve",
             "approved",
         }
-        self.service.store.record_decision(
-            proposal_hash=proposal_hash,
-            reviewed_hash=proposal_hash,
-            approved=approved,
-            actor=self.actor,
-            reason=(
-                "Approved through Strands interrupt"
-                if approved
-                else "Rejected through Strands interrupt"
-            ),
-        )
-        if not approved:
+        receipt = self.service.accepted_result
+        if receipt is None or receipt["proposal_hash"] != proposal_hash:
+            event.cancel_tool = "No session-bound atomic decision was accepted"
+            return
+        if not approved or receipt["status"] != "applied":
             event.cancel_tool = "Human rejected the production plan"
 
 
@@ -519,7 +522,9 @@ def _build_agent(
         aws_profile=aws_profile,
         aws_region=aws_region,
     )
-    session_manager = FileSessionManager(SESSION_ID, storage_dir=str(runtime_dir))
+    session_manager = FileSessionManager(
+        validate_session_id(service.session_id), storage_dir=str(runtime_dir)
+    )
     return Agent(
         model=model,
         tools=build_strands_tools(service),
@@ -537,20 +542,89 @@ def _build_agent(
 def run_workflow(
     runtime_dir: Path,
     *,
+    session_id: str | None = None,
+    recover_checkpoint: bool = False,
     provider: str = WORKFLOW_PROVIDER,
     model_id: str = WORKFLOW_MODEL_ID,
     aws_profile: str | None = None,
     aws_region: str | None = None,
 ) -> dict[str, object]:
-    """Start: run the eight-tool loop to the interrupt, persist the checkpoint."""
+    """Start or recover interrupted publication without repeating intake."""
+    requested_session = session_id
+    session_id = validate_session_id(uuid.uuid4().hex if session_id is None else session_id)
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    with runtime_lock(runtime_dir):
+        if (runtime_dir / "shop.db").is_file():
+            store = ShopStore(runtime_dir / "shop.db")
+            candidates = [
+                cp
+                for cp in store.session_bindings()
+                if requested_session is None or cp["session_id"] == requested_session
+            ]
+            for cp in candidates:
+                path = runtime_dir / "checkpoints" / f"{cp['session_id']}.json"
+                if (
+                    not path.exists()
+                    or not store.checkpoint_published(cp["session_id"])
+                    or recover_checkpoint
+                ):
+                    config = {
+                        "provider": provider,
+                        "model_id": model_id,
+                        "aws_profile": aws_profile,
+                        "aws_region": aws_region,
+                    }
+                    if path.exists():
+                        try:
+                            saved = json.loads(path.read_text())
+                        except ValueError:
+                            if not recover_checkpoint or store.checkpoint_published(
+                                cp["session_id"]
+                            ):
+                                raise ValueError(
+                                    "Malformed checkpoint; refusing automatic repair"
+                                ) from None
+                        else:
+                            if saved != cp:
+                                raise ValueError("Checkpoint binding tamper; refusing repair")
+                    _restore_pending(runtime_dir, store, cp, cp["proposal_hash"], config)
+                    _publish_checkpoint(runtime_dir, store, cp)
+                    return cp
+        return _run_workflow(
+            runtime_dir,
+            session_id=session_id,
+            provider=provider,
+            model_id=model_id,
+            aws_profile=aws_profile,
+            aws_region=aws_region,
+        )
+
+
+def _pending_digest(pending: dict) -> str:
+    return hashlib.sha256(json.dumps(pending, sort_keys=True).encode()).hexdigest()
+
+
+def _run_workflow(
+    runtime_dir: Path,
+    *,
+    session_id: str,
+    provider: str,
+    model_id: str,
+    aws_profile: str | None,
+    aws_region: str | None,
+) -> dict[str, object]:
     runtime_dir.mkdir(parents=True, exist_ok=True)
     db_path = runtime_dir / "shop.db"
     fresh = not db_path.exists()
     store = ShopStore(db_path)
     if fresh:
         store.initialize(initial_state())
-    service = ShopService(store)
+    service = ShopService(store, session_id=session_id)
     extraction = rush_order_extraction()
+    if extraction.order_id in store.load_state().orders:
+        raise ValueError("Duplicate fixed-fixture request: order already exists; use a fresh shop")
+    if (runtime_dir / f"session_{session_id}").exists():
+        raise ValueError("Session already exists")
     agent_id = _agent_id_for(
         provider=provider,
         model_id=model_id,
@@ -604,7 +678,9 @@ def run_workflow(
         "proposal_hash": proposal_hash,
         "scenario": "rush-order",
         "target_order_id": extraction.order_id,
-        "session_id": SESSION_ID,
+        "session_id": session_id,
+        "shop_id": store.shop_id,
+        "pending_state_hash": _pending_digest(agent._interrupt_state.to_dict()),
         "start_process_id": os.getpid(),
         "digest_at_interrupt": digest_at_interrupt,
         "provider": provider,
@@ -612,58 +688,146 @@ def run_workflow(
         "aws_profile": aws_profile,
         "aws_region": aws_region,
     }
-    checkpoint_path = runtime_dir / "checkpoint.json"
-    checkpoint_path.write_text(json.dumps(checkpoint, indent=2, sort_keys=True) + "\n")
+    store.bind_session(checkpoint)
+    _publish_checkpoint(runtime_dir, store, checkpoint)
     return checkpoint
 
 
-def resume_workflow(runtime_dir: Path, decision: str) -> dict[str, object]:
-    """Resume: restore the session in a fresh process, verify, and decide."""
-    checkpoint_path = runtime_dir / "checkpoint.json"
-    checkpoint = json.loads(checkpoint_path.read_text())
-    store = ShopStore(runtime_dir / "shop.db")
-    service = ShopService(store)
-    proposal_hash = str(checkpoint["proposal_hash"])
-    proposal = store.load_proposal(proposal_hash)
-    if proposal is None:
-        raise ValueError("Checkpoint proposal does not match canonical persisted evidence")
-    if store.domain_digest() != checkpoint["digest_at_interrupt"]:
-        raise ValueError("Domain state changed after the interrupt checkpoint")
-    if os.getpid() == checkpoint["start_process_id"]:
-        raise RuntimeError("Resume did not cross a process boundary")
-    provider = str(checkpoint["provider"])
-    model_id = str(checkpoint["model_id"])
-    aws_profile = checkpoint.get("aws_profile")
-    aws_region = checkpoint.get("aws_region")
+def _publish_checkpoint(runtime_dir, store, checkpoint):
+    path = runtime_dir / "checkpoints" / f"{checkpoint['session_id']}.json"
+    temporary = None
+    try:
+        path.parent.mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(json.dumps(checkpoint, indent=2, sort_keys=True) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        store.mark_checkpoint_published(checkpoint["session_id"])
+    except OSError as error:
+        raise OSError(
+            f"Checkpoint publication interrupted: session {checkpoint['session_id']} "
+            f"hash {checkpoint['proposal_hash']}; retry start to recover: {error}"
+        ) from error
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def workflow_result(runtime_dir, *, session_id, proposal_hash):
+    """Read-only durable domain receipt, independent of SDK and shop freshness."""
+    validate_session_id(session_id)
+    validate_review_hash(proposal_hash)
+    if not (runtime_dir / "shop.db").is_file():
+        raise ValueError("Unknown shop/session result")
+    return ShopStore(runtime_dir / "shop.db").session_result(session_id, proposal_hash)
+
+
+def _restore_pending(runtime_dir, store, checkpoint, proposal_hash, config):
+    store.validate_session(checkpoint, proposal_hash, config)
+    service = ShopService(store, session_id=checkpoint["session_id"], resuming=True)
     agent = _build_agent(
         runtime_dir,
         service,
         proposal_hash,
-        provider=provider,
-        model_id=model_id,
-        aws_profile=aws_profile if isinstance(aws_profile, str) else None,
-        aws_region=aws_region if isinstance(aws_region, str) else None,
-        agent_id=str(checkpoint["agent_id"]),
-        target_order_id=str(checkpoint["target_order_id"]),
-        scenario=str(checkpoint["scenario"]),
+        **config,
+        agent_id=checkpoint["agent_id"],
+        target_order_id=checkpoint["target_order_id"],
+        scenario=checkpoint["scenario"],
     )
-    response = "y" if decision == "approve" else "n"
-    result = agent(
-        [
-            {
-                "interruptResponse": {
-                    "interruptId": checkpoint["interrupt_id"],
-                    "response": response,
-                }
-            }
-        ]
-    )
-    state = store.load_state()
-    applied = [event for event in store.audit_events() if event.event_type == "plan_applied"]
-    return {
-        "stop_reason": result.stop_reason,
-        "final_state_revision": state.revision,
-        "plan_applied_count": len(applied),
-        "decision": decision,
-        "resume_process_id": os.getpid(),
+    pending = agent._interrupt_state.to_dict()
+    if not pending["activated"] or _pending_digest(pending) != checkpoint["pending_state_hash"]:
+        raise ValueError("Restored pending interrupt differs from registered review")
+    interrupts = pending["interrupts"]
+    if len(interrupts) != 1 or checkpoint["interrupt_id"] not in interrupts:
+        raise ValueError("Restored pending interrupt identity mismatch")
+    reason = interrupts[checkpoint["interrupt_id"]]["reason"]
+    if reason != service.proposal_summary(proposal_hash):
+        raise ValueError("Pending interrupt differs from canonical proposal")
+    return service, agent
+
+
+def resume_workflow(
+    runtime_dir: Path,
+    decision: str,
+    *,
+    session_id: str | None = None,
+    proposal_hash: str | None = None,
+    provider: str = WORKFLOW_PROVIDER,
+    model_id: str = WORKFLOW_MODEL_ID,
+    aws_profile: str | None = None,
+    aws_region: str | None = None,
+) -> dict[str, object]:
+    """Restore the exact review; PID differences are evidence, not authorization."""
+    session_id = validate_session_id(session_id)
+    proposal_hash = validate_review_hash(proposal_hash)
+    if decision not in {"approve", "reject"}:
+        raise ValueError("decision must be approve or reject")
+    if not (runtime_dir / "shop.db").is_file():
+        raise ValueError("Unknown shop/session")
+    config = {
+        "provider": provider,
+        "model_id": model_id,
+        "aws_profile": aws_profile,
+        "aws_region": aws_region,
     }
+    # Cooperative SDK file safety. SQLite independently serializes domain writes.
+    with runtime_lock(runtime_dir):
+        store = ShopStore(runtime_dir / "shop.db")
+        try:
+            receipt = store.session_result(session_id, proposal_hash)
+        except ValueError:
+            receipt = None
+        if receipt is not None:
+            raise ValueError(
+                f"Session already decided: terminal {receipt['status']}; "
+                "read result with session_id and proposal_hash"
+            )
+        path = runtime_dir / "checkpoints" / f"{session_id}.json"
+        if not path.is_file():
+            raise ValueError("Missing session checkpoint; retry start for publication recovery")
+        checkpoint = json.loads(path.read_text())
+        if not isinstance(checkpoint, dict) or checkpoint.get("session_id") != session_id:
+            raise ValueError("Checkpoint session binding mismatch")
+        service, agent = _restore_pending(runtime_dir, store, checkpoint, proposal_hash, config)
+        # Acceptance and domain mutation are one transaction, before resuming
+        # SDK narration. The tool only returns the resulting immutable receipt.
+        service.accepted_result = store.decide_session(
+            checkpoint=checkpoint,
+            reviewed_hash=proposal_hash,
+            decision=decision,
+            config=config,
+            actor="shop-owner",
+        )
+        warning = None
+        stop_reason = "narration_failed"
+        try:
+            result = agent(
+                [
+                    {
+                        "interruptResponse": {
+                            "interruptId": checkpoint["interrupt_id"],
+                            "response": "y" if decision == "approve" else "n",
+                        }
+                    }
+                ]
+            )
+            stop_reason = result.stop_reason
+        except Exception as error:  # noqa: BLE001 — domain outcome already committed
+            warning = f"Decision committed; SDK narration failed: {error}"
+
+        state = store.load_state()
+        applied = [event for event in store.audit_events() if event.event_type == "plan_applied"]
+        return {
+            **service.accepted_result,
+            "stop_reason": stop_reason,
+            "narration_warning": warning,
+            "session_id": session_id,
+            "proposal_hash": proposal_hash,
+            "status": service.accepted_result["status"],
+            "final_state_revision": state.revision,
+            "plan_applied_count": len(applied),
+            "decision": decision,
+            "resume_process_id": os.getpid(),
+        }

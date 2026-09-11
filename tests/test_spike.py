@@ -29,7 +29,7 @@ from shop_voice.store import ShopStore
 from shop_voice.workflow import run_workflow
 
 
-def _resume(runtime_dir: Path, decision: str) -> subprocess.CompletedProcess:
+def _resume(runtime_dir: Path, decision: str, checkpoint: dict) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
             sys.executable,
@@ -37,6 +37,10 @@ def _resume(runtime_dir: Path, decision: str) -> subprocess.CompletedProcess:
             "shop_voice.resume_cli",
             str(runtime_dir),
             decision,
+            "--session-id",
+            checkpoint["session_id"],
+            "--proposal-hash",
+            checkpoint["proposal_hash"],
         ],
         capture_output=True,
         text=True,
@@ -115,21 +119,21 @@ def test_workflow_runs_to_interrupt_and_reject_leaves_shop_unchanged(
     assert checkpoint["first_stop_reason"] == "interrupt"
     store = ShopStore(tmp_path / "shop.db")
     state_before = store.load_state()
-    result = _resume(tmp_path, "reject")
+    result = _resume(tmp_path, "reject", checkpoint)
     assert result.returncode == 0, result.stderr
     state_after = store.load_state()
     assert state_after.revision == state_before.revision
     payload = _parse_result(result)
-    assert payload["final_state_revision"] == 1
+    assert payload["final_state_revision"] == 2
     assert payload["plan_applied_count"] == 0
 
 
 def test_workflow_approval_applies_exactly_once(tmp_path: Path) -> None:
-    run_workflow(tmp_path)
-    result = _resume(tmp_path, "approve")
+    checkpoint = run_workflow(tmp_path)
+    result = _resume(tmp_path, "approve", checkpoint)
     assert result.returncode == 0, result.stderr
     payload = _parse_result(result)
-    assert payload["final_state_revision"] == 2
+    assert payload["final_state_revision"] == 3
     assert payload["plan_applied_count"] == 1
     store = ShopStore(tmp_path / "shop.db")
     applied = [e for e in store.audit_events() if e.event_type == "plan_applied"]
@@ -137,7 +141,7 @@ def test_workflow_approval_applies_exactly_once(tmp_path: Path) -> None:
 
 
 def test_resume_refuses_stale_state(tmp_path: Path) -> None:
-    run_workflow(tmp_path)
+    checkpoint = run_workflow(tmp_path)
     store = ShopStore(tmp_path / "shop.db")
     rogue = Order(
         order_id="ROGUE-1",
@@ -149,26 +153,26 @@ def test_resume_refuses_stale_state(tmp_path: Path) -> None:
         materials={"RED-THREAD": 1},
     )
     store.add_order(rogue)
-    result = _resume(tmp_path, "approve")
+    result = _resume(tmp_path, "approve", checkpoint)
     assert result.returncode == 1
     assert "Domain state changed" in result.stdout
 
 
 def test_resume_refuses_forged_proposal_hash(tmp_path: Path) -> None:
-    run_workflow(tmp_path)
-    checkpoint_path = tmp_path / "checkpoint.json"
+    checkpoint = run_workflow(tmp_path)
+    checkpoint_path = tmp_path / "checkpoints" / f"{checkpoint['session_id']}.json"
     data = json.loads(checkpoint_path.read_text())
     data["proposal_hash"] = "0" * 64
     checkpoint_path.write_text(json.dumps(data))
-    result = _resume(tmp_path, "approve")
+    result = _resume(tmp_path, "approve", checkpoint)
     assert result.returncode == 1
-    assert "Checkpoint proposal" in result.stdout
+    assert "Checkpoint binding" in result.stdout
 
 
 def test_resume_refuses_replay(tmp_path: Path) -> None:
-    run_workflow(tmp_path)
-    first = _resume(tmp_path, "approve")
+    checkpoint = run_workflow(tmp_path)
+    first = _resume(tmp_path, "approve", checkpoint)
     assert first.returncode == 0, first.stderr
-    second = _resume(tmp_path, "approve")
+    second = _resume(tmp_path, "approve", checkpoint)
     assert second.returncode == 1
-    assert "Domain state changed" in second.stdout
+    assert "terminal applied" in second.stdout

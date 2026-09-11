@@ -9,6 +9,7 @@ from collections import defaultdict
 from dataclasses import replace
 
 import pytest
+from approval_helpers import review_context
 
 from shop_voice.domain import (
     CATALOG,
@@ -43,14 +44,7 @@ def shop_with_order(tmp_path, extraction, state=None):
 
 def approve_and_apply(store, plan):
     store.save_proposal(plan)
-    store.record_decision(
-        proposal_hash=plan.content_hash,
-        reviewed_hash=plan.content_hash,
-        approved=True,
-        actor="contract-test-operator",
-        reason="Apply the exact reviewed proposal in an isolated test shop",
-    )
-    apply_production_plan(store, plan)
+    apply_production_plan(store, plan, **review_context(store, plan))
     return store.load_state()
 
 

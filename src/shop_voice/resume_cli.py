@@ -1,35 +1,50 @@
-"""Resume CLI: run the resume path in a genuinely fresh process.
-
-The process boundary is the product. This entry point exists so the resume
-path can be exercised from a separate interpreter, which is the only honest
-way to prove restart-safe approval.
-"""
+"""Explicit reviewed-session CLI, also used to prove fresh-process resume."""
 
 from __future__ import annotations
 
+import argparse
 import json
-import sys
 from pathlib import Path
 
-from shop_voice.workflow import resume_workflow
+from shop_voice.workflow import (
+    WORKFLOW_MODEL_ID,
+    WORKFLOW_PROVIDER,
+    resume_workflow,
+    workflow_result,
+)
 
 
 def main() -> None:
-    if len(sys.argv) != 3:
-        print("usage: python -m shop_voice.resume_cli <runtime_dir> <approve|reject>")
-        raise SystemExit(2)
-    runtime_dir = Path(sys.argv[1])
-    decision = sys.argv[2]
-    if decision not in {"approve", "reject"}:
-        print("decision must be approve or reject")
-        raise SystemExit(2)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("runtime_dir", type=Path)
+    parser.add_argument("decision", choices=("approve", "reject", "result"))
+    parser.add_argument("--session-id", required=True)
+    parser.add_argument("--proposal-hash", required=True)
+    # CLI arguments are operator-owned configuration, never forwarded from HTTP.
+    parser.add_argument("--provider", default=WORKFLOW_PROVIDER)
+    parser.add_argument("--model-id", default=WORKFLOW_MODEL_ID)
+    parser.add_argument("--aws-profile")
+    parser.add_argument("--aws-region")
+    args = parser.parse_args()
     try:
-        result = resume_workflow(runtime_dir, decision)
+        if args.decision == "result":
+            result = workflow_result(
+                args.runtime_dir, session_id=args.session_id, proposal_hash=args.proposal_hash
+            )
+        else:
+            result = resume_workflow(
+                args.runtime_dir,
+                args.decision,
+                session_id=args.session_id,
+                proposal_hash=args.proposal_hash,
+                provider=args.provider,
+                model_id=args.model_id,
+                aws_profile=args.aws_profile,
+                aws_region=args.aws_region,
+            )
     except Exception as error:  # noqa: BLE001 — the CLI reports the refusal
         print(f"RESUME_REFUSED: {error}")
         raise SystemExit(1)
-    # Strands logs tool calls and the model's final text to stdout; emit the
-    # result on a marker line so callers can parse it deterministically.
     print(f"\nRESULT_JSON={json.dumps(result, sort_keys=True)}")
 
 

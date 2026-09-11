@@ -4,6 +4,7 @@ import json
 from dataclasses import replace
 
 import pytest
+from approval_helpers import review_context
 
 from shop_voice import domain, planning
 from shop_voice.domain import (
@@ -48,20 +49,14 @@ def approved(store, plan):
     persisted = store.load_proposal(plan.content_hash)
     assert persisted is not None
     assert calculate_production_plan_hash(persisted) == plan.content_hash
-    store.record_decision(
-        proposal_hash=plan.content_hash,
-        reviewed_hash=plan.content_hash,
-        approved=True,
-        actor="test",
-        reason="reviewed",
-    )
+    return review_context(store, plan)
 
 
 def rejected_unchanged(store, plan):
-    approved(store, plan)
+    approval = approved(store, plan)
     before, digest, audit = store.load_state(), store.domain_digest(), store.audit_events()
     with pytest.raises(ValueError):
-        apply_production_plan(store, plan)
+        apply_production_plan(store, plan, **approval)
     assert store.load_state() == before
     assert store.domain_digest() == digest
     assert store.audit_events() == audit
@@ -130,8 +125,8 @@ def test_pending_tasks_survive_reopen_and_later_intake(tmp_path):
     store, order = queued(tmp_path, quantity=90, day="Friday")
     before = store.load_state()
     plan = create_production_plan(before, order.order_id)
-    approved(store, plan)
-    apply_production_plan(store, plan)
+    approval = approved(store, plan)
+    apply_production_plan(store, plan, **approval)
     after = ShopStore(store.path).load_state()
     assert hasattr(after, "procurement_tasks"), "Approval must persist pending procurement tasks"
     assert [
@@ -164,8 +159,8 @@ def test_preview_and_apply_share_transformation(tmp_path):
     )
     preview = planning.preview_production_plan(before, plan)
     assert store.load_state() == before
-    approved(store, plan)
-    apply_production_plan(store, plan)
+    approval = approved(store, plan)
+    apply_production_plan(store, plan, **approval)
     assert store.load_state() == preview
     assert all(e in preview.schedule for e in before.schedule)
 
@@ -173,8 +168,8 @@ def test_preview_and_apply_share_transformation(tmp_path):
 def test_already_scheduled_target_requires_explicit_replanning_policy(tmp_path):
     store, order = queued(tmp_path)
     plan = create_production_plan(store.load_state(), order.order_id)
-    approved(store, plan)
-    apply_production_plan(store, plan)
+    approval = approved(store, plan)
+    apply_production_plan(store, plan, **approval)
     with pytest.raises(ValueError, match="(?i)already scheduled"):
         create_production_plan(store.load_state(), order.order_id)
     rejected_unchanged(store, proposal(store.load_state(), order, plan.schedule_changes))

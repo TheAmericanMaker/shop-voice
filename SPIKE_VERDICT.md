@@ -4,24 +4,28 @@
 > Scope correction: Task 1 at baseline `efc5f8c`
 > Contest: Build, Ship, Shape: Amazon Developer Hackathon (Alexa+ simulated track + AWS Builder mini challenge)
 
-## Current repair status — Task 2
+## Current repair status — Tasks 2–3 (Task 3 review pending)
 
-The bounded domain repair passes 49 planning/validation tests; the original 11 tests also pass (60 total). Five HTTP input cases remain RED. Independent spec and quality reviews passed. No new live Bedrock runs were performed.
+The bounded domain repair passes 49 planning/validation tests; the original 11 tests also pass. Task 3 adds 36 passing approval/session cases, five passing offline evidence-CLI cases, and 15 restart/recovery-boundary cases (116 passing checks). Five HTTP input cases remain RED. Task 2 independent spec and quality reviews passed; Task 3 independent review remains pending. No new live Bedrock runs were performed.
 
 The repaired planner allocates complete work into compatible free capacity on/before the deadline or refuses infeasible requests. Explicit whole-booking moves remove their source and conserve work. Procurement creates pending tasks rather than received stock; allocations remain conditional on materials. Operator drafts follow the actual allocation. The synthetic JERSEY fixture is now consistent (30 polos, six hours), changing the current proposal hash; historical cloud reports are not current validation.
 
 ```bash
-uv run python -m pytest tests/test_planning_contract.py tests/test_schedule_validation.py tests/test_spike.py tests/test_evidence.py -v
-# 60 passed
+uv run python -m pytest tests/test_planning_contract.py tests/test_schedule_validation.py tests/test_spike.py tests/test_evidence.py tests/test_approval_contract.py tests/test_evidence_cli.py -v
+# 101 passed
 uv run python -m pytest tests/test_web_contract.py -v
 # 5 known failures
 ```
 
-Still outstanding: request interpretation/correction, client-reviewed identity binding, transactional concurrency/freshness, live-provider UI evidence, microphone interaction, shop trial, and submission assets.
+Task 3 binds explicit client-reviewed session/hash to a registered checkpoint, canonical pending SDK state and trusted server configuration. SQLite repeats freshness and terminal checks under `BEGIN IMMEDIATE`; approval commits domain application with the decision, while rejection is terminal and retains intake. Intake now advances revision: the current fixed scenario ends at revision 3 on approval or 2 on rejection, not the historical cloud reports' 2/1. The evidence CLI forwards the new required identity/config arguments and derives expected revisions from the canonical proposal. Both compatibility defects had failing offline tests before repair.
+
+The domain decision still commits before SDK `interruptResponse`, but SDK exceptions now return the committed outcome plus a separate narration warning. Read-only CLI `result` and HTTP `/api/result` recover the session/hash receipt and original commit revision after process death, later intake and missing SDK files. Retries/opposite decisions refuse without duplicate audits. Checkpoints publish through temporary-file replacement; registered metadata plus verified saved pending SDK state recover interrupted publication without reintake. Published malformed/tampered files remain refused. Tests include real process exits after commit/registration, not power-loss durability; DB and SDK are not a distributed transaction, and pre-registration crashes remain outside the recovery gate. See the [approval boundary and local threat model](README.md#approval-boundary-and-local-threat-model): local files/server code are trusted, hashes are not authentication, and the cooperative `fcntl` lock is Linux-tested rather than Windows-portable.
+
+Still outstanding: request interpretation/correction, multiple distinct request workflows, live-provider UI evidence, browser interaction verification, microphone interaction, shop trial, and submission assets. The real web launcher now requires `--runtime-dir` or `SHOP_VOICE_RUNTIME_DIR`, retains it across launches, and binds loopback. A three-process ephemeral-port test starts a review, restarts to approve once, then restarts again to read its committed result. Reset means explicitly selecting a new directory, never clearing the old one.
 
 ## Historical Task 1 baseline account (not current domain status)
 
-The remainder records the `efc5f8c` RED baseline and its then-pending gates. Domain failures and fixture inconsistency described below were repaired in Task 2; HTTP, approval-boundary, voice and publication limitations remain outstanding.
+The remainder is a **historical record**, including its test counts, evidence table, different-PID restriction and then-pending gates; it is not a statement of current implementation. Domain failures and fixture inconsistency were repaired in Task 2; reviewed identity, transactional decision/freshness and in-process/reused-runtime resume were addressed in Task 3 with the limits above. HTTP-input, voice and publication limitations remain outstanding. Historical Bedrock files were preserved and validate neither repair task.
 
 ### Verdict: fixed-scenario approval/persistence spike only
 

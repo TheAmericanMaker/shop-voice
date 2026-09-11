@@ -8,15 +8,18 @@ interrupt, and the audit chain, with reject and approve paths.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import subprocess
 import sys
-import tempfile
+from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-from shop_voice.workflow import run_workflow
+from shop_voice.sessions import validate_review_hash, validate_session_id
+from shop_voice.workflow import run_workflow, workflow_result
 
 INDEX_HTML = """<!doctype html>
 <html lang="en">
@@ -81,6 +84,8 @@ pre { background: #0b1220; padding: .8rem; border-radius: 8px; overflow-x: auto;
 </div>
 <script>
 const $ = (id) => document.getElementById(id);
+let reviewed = null;
+let requestGeneration = 0;
 const speak = (text) => {
   if ($('mute').checked || !('speechSynthesis' in window)) return;
   const u = new SpeechSynthesisUtterance(text);
@@ -121,7 +126,9 @@ const renderProposal = (p) => {
   box.appendChild(tile('Order', [p.target_order_id + ' — base revision ' + p.base_revision]));
   box.appendChild(tile('Blockers', p.evidence.map((b) => b.kind + ': ' + b.detail)));
   box.appendChild(tile('Schedule changes', p.schedule_changes.map((c) =>
-    c.order_id + ' → ' + c.machine_id + ' on ' + c.day + ' (' + c.hours + 'h)')));
+    c.order_id + (c.source ? ' from ' + c.source.machine_id + ' on ' + c.source.day
+      + ' (' + c.source.hours + 'h)' : ' (new allocation)')
+      + ' → ' + c.machine_id + ' on ' + c.day + ' (' + c.hours + 'h)')));
   box.appendChild(tile('Procurement', p.procurement_actions.map((a) =>
     a.quantity + ' × ' + a.material_id)));
   box.appendChild(tile('Drafts (unsent)', p.communication_drafts.map((d) =>
@@ -130,24 +137,35 @@ const renderProposal = (p) => {
   $('proposal-body').textContent = JSON.stringify(p, null, 2);
 };
 const start = async (text) => {
+  const generation = ++requestGeneration;
+  reviewed = null;
+  $('proposal').hidden = true;
   say('voice', 'You: ' + text);
   $('status').innerHTML = '<p>Running the workflow…</p>';
   const r = await post('/api/start', { text });
+  if (generation !== requestGeneration) return;
   if (r.error) { $('status').innerHTML = '<p class="muted">' + r.error + '</p>'; return; }
   const blockers = r.proposal.evidence.map((b) => b.kind.replace('_', ' ')).join(' and ');
   const spoken = 'I found ' + blockers + ' and cut a proposal. Review it on screen.';
   say('agent', 'Shop Voice: I found ' + blockers + ' and cut a proposal. Review it below.', spoken);
   $('proposal').hidden = false;
   renderProposal(r.proposal);
+  reviewed = { session_id: r.session_id, proposal_hash: r.proposal.proposal_hash };
   $('status').innerHTML = '<p>Interrupt raised. Approve or reject the exact proposal.</p>';
 };
 const decide = async (decision) => {
-  const r = await post('/api/decide', { decision });
+  if (!reviewed) return;
+  const generation = requestGeneration;
+  const r = await post('/api/decide', { decision,
+    session_id: reviewed.session_id, proposal_hash: reviewed.proposal_hash });
+  if (generation !== requestGeneration) return;
   if (r.error) { $('status').innerHTML = '<p class="muted">' + r.error + '</p>'; return; }
-  const spoken = decision === 'approve'
+  const spoken = r.status === 'applied'
     ? 'Approved. The exact reviewed plan was applied once.'
-    : 'Rejected. The shop is unchanged.';
+    : 'Rejected. Schedule and procurement are unchanged; the intake order is retained.';
+  reviewed = null;
   say('agent', 'Shop Voice: ' + spoken, spoken);
+  if (r.narration_warning) say('muted', r.narration_warning);
   $('status').innerHTML = '<p>Final revision: ' + r.final_state_revision
     + ' — plans applied: ' + r.plan_applied_count + '</p>';
   $('audit').hidden = false;
@@ -195,6 +213,22 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:
+        if urlsplit(self.path).path == "/api/result":
+            try:
+                params = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                if set(params) != {"session_id", "proposal_hash"} or any(
+                    len(values) != 1 for values in params.values()
+                ):
+                    raise ValueError("Result requires only session_id and proposal_hash")
+                result = workflow_result(
+                    Path(self.server.runtime_dir),  # type: ignore[attr-defined]
+                    session_id=params["session_id"][0],
+                    proposal_hash=params["proposal_hash"][0],
+                )
+                self._json(result)
+            except ValueError as error:
+                self._json({"error": str(error)}, 409)
+            return
         if self.path in ("/", "/index.html"):
             body = INDEX_HTML.encode()
             self.send_response(200)
@@ -239,6 +273,7 @@ class Handler(BaseHTTPRequestHandler):
                                 "machine_id": c.machine_id,
                                 "order_id": c.order_id,
                                 "hours": c.hours,
+                                "source": asdict(c.source) if c.source is not None else None,
                             }
                             for c in proposal.schedule_changes
                         ],
@@ -252,20 +287,34 @@ class Handler(BaseHTTPRequestHandler):
                         ],
                     },
                     "interrupt_id": checkpoint["interrupt_id"],
+                    "session_id": checkpoint["session_id"],
                 }
             )
+        except ValueError as error:
+            self._json({"error": str(error)}, 409)
         except Exception as error:  # noqa: BLE001 — the UI shows the message
             self._json({"error": str(error)}, 500)
 
     def _handle_decide(self, payload: dict) -> None:
         runtime_dir = Path(self.server.runtime_dir)  # type: ignore[attr-defined]
+        try:
+            if not isinstance(payload, dict) or set(payload) != {
+                "decision",
+                "session_id",
+                "proposal_hash",
+            }:
+                raise ValueError("Decision requires only decision, session_id and proposal_hash")
+            session_id = validate_session_id(payload.get("session_id"))
+            proposal_hash = validate_review_hash(payload.get("proposal_hash"))
+        except ValueError as error:
+            self._json({"error": str(error)}, 400)
+            return
         decision = payload.get("decision")
         if decision not in {"approve", "reject"}:
             self._json({"error": "decision must be approve or reject"}, 400)
             return
         try:
-            # The resume path must cross a real process boundary: run the
-            # resume CLI in a fresh interpreter.
+            # Exercise the same explicit contract in a fresh interpreter.
             completed = subprocess.run(
                 [
                     sys.executable,
@@ -273,6 +322,10 @@ class Handler(BaseHTTPRequestHandler):
                     "shop_voice.resume_cli",
                     str(runtime_dir),
                     decision,
+                    "--session-id",
+                    session_id,
+                    "--proposal-hash",
+                    proposal_hash,
                 ],
                 capture_output=True,
                 text=True,
@@ -313,11 +366,22 @@ def _load_store(runtime_dir: Path):
 
 
 def main() -> None:
-    runtime_dir = Path(tempfile.mkdtemp(prefix="shop-voice-"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--runtime-dir",
+        type=Path,
+        default=os.environ.get("SHOP_VOICE_RUNTIME_DIR"),
+        help="Persistent local runtime (or set SHOP_VOICE_RUNTIME_DIR); use a new directory to reset",
+    )
+    args = parser.parse_args()
+    if args.runtime_dir is None:
+        parser.error("--runtime-dir or SHOP_VOICE_RUNTIME_DIR is required; no implicit reset")
+    runtime_dir = args.runtime_dir.expanduser().resolve()
+    runtime_dir.mkdir(parents=True, exist_ok=True)
     port = int(os.environ.get("SHOP_VOICE_PORT", "8765"))
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.runtime_dir = str(runtime_dir)  # type: ignore[attr-defined]
-    print(f"Shop Voice demo on http://127.0.0.1:{port}")
+    print(f"Shop Voice demo on http://127.0.0.1:{server.server_port}", flush=True)
     print(f"Runtime dir: {runtime_dir}")
     try:
         server.serve_forever()

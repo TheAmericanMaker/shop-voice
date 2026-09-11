@@ -17,6 +17,7 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
+from shop_voice.sessions import validate_review_hash, validate_session_id
 from shop_voice.store import ShopStore
 from shop_voice.workflow import (
     BEDROCK_MODEL_ID,
@@ -59,6 +60,18 @@ def main() -> None:
             "shop_voice.resume_cli",
             str(runtime_dir),
             decision,
+            "--session-id",
+            validate_session_id(checkpoint["session_id"]),
+            "--proposal-hash",
+            validate_review_hash(checkpoint["proposal_hash"]),
+            "--provider",
+            BEDROCK_WORKFLOW_PROVIDER,
+            "--model-id",
+            BEDROCK_MODEL_ID,
+            "--aws-profile",
+            aws_profile,
+            "--aws-region",
+            aws_region,
         ],
         capture_output=True,
         text=True,
@@ -80,6 +93,9 @@ def main() -> None:
         raise SystemExit(1)
 
     store = ShopStore(runtime_dir / "shop.db")
+    proposal = store.load_proposal(validate_review_hash(checkpoint["proposal_hash"]))
+    if proposal is None:
+        raise RuntimeError("Reviewed proposal is missing from evidence store")
     audit_event_types = [event.event_type for event in store.audit_events()]
     report = {
         "provider": BEDROCK_WORKFLOW_PROVIDER,
@@ -99,9 +115,11 @@ def main() -> None:
         "final_stop_reason": result["stop_reason"],
         "audit_event_types": audit_event_types,
         "workflow_passed": (
-            result["final_state_revision"] == 2 and result["plan_applied_count"] == 1
+            result["final_state_revision"] == proposal.base_revision + 1
+            and result["plan_applied_count"] == 1
             if decision == "approve"
-            else result["final_state_revision"] == 1 and result["plan_applied_count"] == 0
+            else result["final_state_revision"] == proposal.base_revision
+            and result["plan_applied_count"] == 0
         ),
         "recorded_at": utc_now(),
     }
