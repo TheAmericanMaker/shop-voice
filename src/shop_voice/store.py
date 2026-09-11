@@ -10,22 +10,28 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
 from shop_voice.domain import (
+    DEFAULT_CALENDAR,
+    SYNTHETIC_PRODUCTS,
     ApprovalDecision,
     AuditEvent,
     Blocker,
+    CalendarDay,
     CommunicationDraft,
     Machine,
     Order,
     ProcurementAction,
+    ProcurementTask,
     ProductionPlan,
     ScheduleChange,
     ScheduleEntry,
     ShopState,
 )
+from shop_voice.planning import preview_production_plan, validate_order
 
 
 class StaleStateError(RuntimeError):
@@ -36,12 +42,15 @@ def _encode_state(state: ShopState) -> str:
     return json.dumps(
         {
             "revision": state.revision,
+            "calendar": [asdict(day) for day in state.calendar],
+            "procurement_tasks": [asdict(task) for task in state.procurement_tasks],
             "machines": {
                 mid: {
                     "machine_id": m.machine_id,
                     "name": m.name,
                     "daily_capacity_hours": m.daily_capacity_hours,
                     "days": list(m.days),
+                    "product_codes": list(m.product_codes),
                 }
                 for mid, m in state.machines.items()
             },
@@ -77,12 +86,17 @@ def _decode_state(payload: str) -> ShopState:
     data = json.loads(payload)
     return ShopState(
         revision=data["revision"],
+        calendar=tuple(CalendarDay(**d) for d in data["calendar"])
+        if "calendar" in data
+        else DEFAULT_CALENDAR,
+        procurement_tasks=tuple(ProcurementTask(**t) for t in data.get("procurement_tasks", [])),
         machines={
             mid: Machine(
                 machine_id=m["machine_id"],
                 name=m["name"],
                 daily_capacity_hours=m["daily_capacity_hours"],
                 days=tuple(m["days"]),
+                product_codes=tuple(m.get("product_codes", SYNTHETIC_PRODUCTS)),
             )
             for mid, m in data["machines"].items()
         },
@@ -125,6 +139,7 @@ def _encode_proposal(plan: ProductionPlan) -> str:
                     "machine_id": c.machine_id,
                     "order_id": c.order_id,
                     "hours": c.hours,
+                    "source": asdict(c.source) if c.source is not None else None,
                 }
                 for c in plan.schedule_changes
             ],
@@ -156,6 +171,7 @@ def _decode_proposal(payload: str) -> ProductionPlan:
                 machine_id=c["machine_id"],
                 order_id=c["order_id"],
                 hours=c["hours"],
+                source=ScheduleEntry(**c["source"]) if c.get("source") is not None else None,
             )
             for c in data["schedule_changes"]
         ),
@@ -279,6 +295,7 @@ class ShopStore:
         order to the queue. Revision is unchanged; consequential mutations
         (schedule, procurement) remain approval-gated.
         """
+        validate_order(order)
         with self._connect() as connection:
             row = connection.execute(
                 "SELECT payload FROM shop_state WHERE singleton = 1"
@@ -288,13 +305,7 @@ class ShopStore:
             state = _decode_state(row["payload"])
             if order.order_id in state.orders:
                 raise ValueError(f"Order {order.order_id} already exists")
-            new_state = ShopState(
-                revision=state.revision,
-                machines=state.machines,
-                inventory=state.inventory,
-                orders={**state.orders, order.order_id: order},
-                schedule=state.schedule,
-            )
+            new_state = replace(state, orders={**state.orders, order.order_id: order})
             payload = _encode_state(new_state)
             connection.execute("UPDATE shop_state SET payload = ? WHERE singleton = 1", (payload,))
             self._append_audit(
@@ -397,37 +408,7 @@ class ShopStore:
                 raise StaleStateError(
                     f"Shop revision {state.revision} != proposal base {plan.base_revision}"
                 )
-            schedule = list(state.schedule)
-            for change in plan.schedule_changes:
-                schedule = [
-                    entry
-                    for entry in schedule
-                    if not (
-                        entry.day == change.day
-                        and entry.machine_id == change.machine_id
-                        and entry.order_id == change.order_id
-                    )
-                ]
-                schedule.append(
-                    ScheduleEntry(
-                        day=change.day,
-                        machine_id=change.machine_id,
-                        order_id=change.order_id,
-                        hours=change.hours,
-                    )
-                )
-            inventory = dict(state.inventory)
-            for action in plan.procurement_actions:
-                inventory[action.material_id] = (
-                    inventory.get(action.material_id, 0) + action.quantity
-                )
-            new_state = ShopState(
-                revision=state.revision + 1,
-                machines=state.machines,
-                inventory=inventory,
-                orders=state.orders,
-                schedule=schedule,
-            )
+            new_state = preview_production_plan(state, plan)
             payload = _encode_state(new_state)
             connection.execute("UPDATE shop_state SET payload = ? WHERE singleton = 1", (payload,))
             self._append_audit(

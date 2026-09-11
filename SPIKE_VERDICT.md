@@ -1,52 +1,89 @@
 # Spike Verdict — Shop Voice
 
-> Date: September 10, 2026
-> Repo: https://github.com/TheAmericanMaker/shop-voice (private)
-> Issue: shop-voice#1
+> Historical spike: September 10, 2026
+> Scope correction: Task 1 at baseline `efc5f8c`
 > Contest: Build, Ship, Shape: Amazon Developer Hackathon (Alexa+ simulated track + AWS Builder mini challenge)
 
-## Verdict: PASS
+## Current repair status — Task 2
 
-The load-bearing workflow is proven end to end with fresh code. The concept can win and be demonstrated.
+The bounded domain repair passes 49 planning/validation tests; the original 11 tests also pass (60 total). Five HTTP input cases remain RED. Independent spec and quality reviews passed. No new live Bedrock runs were performed.
 
-## What was proven
+The repaired planner allocates complete work into compatible free capacity on/before the deadline or refuses infeasible requests. Explicit whole-booking moves remove their source and conserve work. Procurement creates pending tasks rather than received stock; allocations remain conditional on materials. Operator drafts follow the actual allocation. The synthetic JERSEY fixture is now consistent (30 polos, six hours), changing the current proposal hash; historical cloud reports are not current validation.
 
-| Spike requirement | Result |
+```bash
+uv run python -m pytest tests/test_planning_contract.py tests/test_schedule_validation.py tests/test_spike.py tests/test_evidence.py -v
+# 60 passed
+uv run python -m pytest tests/test_web_contract.py -v
+# 5 known failures
+```
+
+Still outstanding: request interpretation/correction, client-reviewed identity binding, transactional concurrency/freshness, live-provider UI evidence, microphone interaction, shop trial, and submission assets.
+
+## Historical Task 1 baseline account (not current domain status)
+
+The remainder records the `efc5f8c` RED baseline and its then-pending gates. Domain failures and fixture inconsistency described below were repaired in Task 2; HTTP, approval-boundary, voice and publication limitations remain outstanding.
+
+### Verdict: fixed-scenario approval/persistence spike only
+
+The real Strands interrupt and persisted resume path are demonstrated for a scripted scenario. **The request-driven product and feasible scheduling contract are not proven and currently fail.** A successful revision increment or `workflow_passed` report is not evidence that the resulting production schedule is valid.
+
+## Evidence boundaries
+
+| Surface | What the evidence supports | What it does not support |
+|---|---|---|
+| Existing offline suite | Validated structured intake, blocker detection, stable proposal hash, approval/rejection, subprocess resume, selected stale/forged/replay refusals | Interpretation of arbitrary HTTP text, complete browser approval identity binding, concurrency safety, feasible schedules |
+| Current HTTP handler | Runs a real local Strands eight-tool fixture to an interrupt | Submitted text reaching intake; it ignores the payload and always uses 90 caps by Friday |
+| Stored Bedrock CLI reports | Separate Nova Lite approval/rejection runs recorded on September 10, with different start/resume PIDs and audit event types | Live Bedrock through the browser, current cloud availability, newly repaired domain behavior, valid allocations |
+| Browser simulation source | Typed input, browser speech APIs, proposal cards and approval controls | Verified real microphone behavior, implemented hold-to-talk, shop-floor noise robustness |
+
+The stored reports are [bedrock-approval.json](evidence/bedrock-approval.json) and [bedrock-rejection.json](evidence/bedrock-rejection.json). They identify `amazon.nova-lite-v1:0`, `us-east-1`, and canonical proposal hash `3ac965859031098c73eb25ef56d724b0ea2080853961e8957856cef91848b785`. The approval report records revision 2 and one application; rejection records revision 1 and zero applications. These historical files were inspected, not regenerated; no cloud call was made for this correction.
+
+The web handler calls `run_workflow` with its deterministic default. The separate `bedrock_evidence` CLI explicitly selects Bedrock. Do not combine those two surfaces into a claim of live-provider UI verification.
+
+## Reproduced product failures
+
+The new contract tests exercise actual HTTP requests or real planning/approval/store interfaces. All failures are intentional RED assertions, not missing-helper errors or `xfail` markers.
+
+| Contract | Observed failure |
 |---|---|
-| One real input enters the system | Spoken/typed rush order (90 caps by Friday) → validated intake |
-| Agent plans and executes meaningful actions | Real Strands eight-tool loop: intake, orders, inventory, capacity, blockers, proposal, drafts, apply |
-| State survives more than one step | SQLite store + FileSessionManager session + checkpoint file |
-| Human approval point works | Real `BeforeToolCallEvent` interrupt before `apply_production_plan` |
-| Judge-visible evidence | Tool trail, proposal hash, audit chain, revision numbers, process boundary |
+| Distinct texts change intake | `12 polos by Tuesday` creates the same 90-cap Friday order as `90 caps by Friday` |
+| Cancellation creates no order | Cancellation creates `RUSH-200` |
+| Missing input is a client error | Missing, empty, and whitespace text each return HTTP 200 with a proposal |
+| No-conflict order is fully allocated | 12 polos need 2.4 hours; approved schedule allocates zero |
+| Standard approved schedule respects each machine | M1 on Friday has 12 hours against 8-hour capacity |
+| Impossible order is explicitly refused | An order exceeding the entire modeled calendar returns a plan instead of explicit infeasibility |
+| A move removes its origin | A Wednesday booking remains alongside its new Tuesday booking |
+| Procurement is not receipt | Approval increases RED-THREAD on hand from 40 to 90 |
+| Operator draft matches allocations | Draft says M2 for 12 hours; plan allocates M1 for 8 and M2 for 4 |
 
-## Verified over real HTTP
+The move test uses a separate internally consistent one-booking scenario. The standard fixture also has a modeling inconsistency: `JERSEY-310` declares four hours of work but has six scheduled hours. The capacity test intentionally preserves that shipped fixture; passing it alone will not prove work conservation.
 
-- `POST /api/start` → interrupt raised, proposal `plan-3ac965859031`, both blockers real (RED-THREAD short 50; Friday 6h scheduled + 12h new > 16h capacity), coordinated plan (move JERSEY-310, split RUSH-200 across M1/M2, procure 50 RED-THREAD)
-- `POST /api/decide {"decision":"reject"}` → revision 1, zero applications
-- `POST /api/decide {"decision":"approve"}` → revision 2, exactly one application, 5 audit events
-- Replay approve → refused: `Domain state changed after the interrupt checkpoint`
-- Resume runs in a genuinely fresh process (subprocess CLI), proving restart-safe approval
+## Approval and rejection wording
 
-## Tests
+Intake is already persisted before the interrupt. Rejection leaves schedule and procurement/inventory unchanged relative to the interrupted state, while retaining the intake order and recording rejection. It does **not** mean “no intake writes” or “the entire shop is unchanged from before the request.” Approval currently applies the reviewed fixture once through the tested path, but that fixture contains the domain defects above. Browser-reviewed identity binding and transactional freshness need separate repair and tests.
 
-9 tests passing: intake validation, unknown-product rejection, both blockers, stable proposal hash, reject-leaves-unchanged, approve-exactly-once, stale-state refusal, forged-hash refusal, replay refusal. Ruff clean, formatted.
+The different-PID restriction is enforced by this application's `resume_workflow`, not required by the Strands SDK. The subprocess tests are evidence for this selected persistence path, not a general crash/concurrency guarantee.
 
-## What the spike deliberately did NOT do
+## Reproducible local test status
 
-- No Bedrock/AgentCore integration yet (AWS Builder mini challenge needs it; deterministic local model for now)
-- No real speech-to-text (browser SpeechRecognition API in the UI; typed fallback)
-- No MCP server (the Alexa+ simulated-experience path exempts it)
-- No production auth, multi-tenancy, or real customer data
+```bash
+uv run python -m pytest tests/test_spike.py tests/test_evidence.py -v
+# 11 passed
 
-## Next steps (full build, gated)
+uv run python -m pytest tests/test_web_contract.py tests/test_planning_contract.py -v
+# 11 failed: 5 HTTP cases and 6 domain/store cases
+```
 
-1. Register for the hackathon; request $150 AWS credits (form due Oct 21 12pm PT).
-2. Bedrock (Nova Lite) evidence runs for both paths; AgentCore deployment evidence.
-3. Polish the voice UI (speech synthesis, cards/carousels per the rules' "media support" creative example).
-4. Friction log entries (up to 10% judging bonus).
-5. Demo video <3 min, public repo flip at submission, product feedback per tool.
+Both runs are offline. Contract tests bind only ephemeral loopback ports and shut down their servers after each case. The old green suite does not override the new product failures.
 
-## Kill conditions
+## Not yet verified / next gates
 
-- If the voice simulation is not convincingly demoable by Oct 10, fall back to typed-conversation UI (already built).
-- If Bedrock/AgentCore evidence cannot be produced by Oct 16, submit with the deterministic local model and document the AWS Builder mini challenge honestly.
+- Correct bounded allocation, full work conservation, source/destination moves, finite ordered calendar semantics, and explicit infeasibility.
+- Pending procurement distinct from received stock, conditional material availability, and drafts derived from actual allocations.
+- Request interpretation, clarification, correction, cancellation, isolated sessions, and exact client-reviewed proposal binding.
+- Transactional freshness/concurrency and server-restart recovery beyond the existing subprocess fixture.
+- Bedrock through the actual repaired UI, clearly separated from deterministic demo mode; no AgentCore deployment evidence is provided here.
+- Real microphone/noise-mode interaction and a synthetic-data shop trial. Browser API presence is not acoustic evidence.
+- Required Product Feedback, separately from optional verified friction entries; then independent release review, demo media, and an explicitly authorized publication/submission gate.
+
+No production auth, multi-tenancy, real customer data, real purchasing, or external message delivery is claimed. This Task 1 correction implements none of the repair gates and does not authorize deployments, cloud spending, publication, or changes to Production Orchestrator.
