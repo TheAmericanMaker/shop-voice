@@ -507,6 +507,16 @@ class ShopStore:
 
     def _validate_session(self, connection, checkpoint, reviewed_hash, config):
         session_id = validate_session_id(checkpoint.get("session_id"))
+        # Conversation corrections disarm pending execution under the same DB
+        # write lock as the draft CAS. Older stores need no schema migration.
+        if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'conversation_session_invalidations'"
+        ).fetchone() and connection.execute(
+            "SELECT 1 FROM conversation_session_invalidations WHERE session_id = ?",
+            (session_id,),
+        ).fetchone():
+            raise ValueError("Approval session invalidated by conversation correction")
         row = connection.execute(
             "SELECT binding, status FROM workflow_sessions WHERE session_id = ?", (session_id,)
         ).fetchone()
