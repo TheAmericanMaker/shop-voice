@@ -1,23 +1,24 @@
 # Shop Voice
 
-A **fixed-scenario workflow spike** for a voice-first small-production-shop assistant, built for the **Build, Ship, Shape: Amazon Developer Hackathon** (Alexa+ simulated-experience track + AWS Builder mini challenge).
+A **request-driven offline workflow prototype** for a voice-first small-production-shop assistant, built for the **Build, Ship, Shape: Amazon Developer Hackathon** (Alexa+ simulated-experience track + AWS Builder mini challenge).
 
-The local demo runs a scripted 90-cap Friday order through a real Strands eight-tool loop, SQLite persistence, and a human interrupt. It is not yet a request-driven production planner: the HTTP start handler ignores submitted text, including alternate orders and cancellation.
+The local HTTP route interprets a limited caps/polos grammar, validates the draft against a synthetic shop calendar, and runs confirmed create requests through a real Strands eight-tool loop, SQLite persistence, and a human interrupt. It is explicitly **OFFLINE deterministic interpretation**, not arbitrary natural-language understanding or live-provider UI integration. The separate operator/evidence CLI retains its fixed 90-cap Friday fixture.
 
 ## Status
 
-**Approval/persistence spike demonstrated; product repair gates not passed.** See [SPIKE_VERDICT.md](SPIKE_VERDICT.md) for evidence scope and known failures.
+**Task 4c offline integration checks pass; broader product/release gates remain open.** See [SPIKE_VERDICT.md](SPIKE_VERDICT.md) for current evidence scope and the separate historical spike record.
 
-- Intake writes an order before approval. Rejecting a proposal leaves the schedule and procurement/inventory unchanged **from the interrupted state**; it does not undo intake or mean there were no writes.
+- A feasible create request reserves a labelled **draft intake**, not an accepted job, before approval. Inquiries and incomplete requests can persist conversation metadata but do not write canonical orders, proposals, schedule, procurement or domain audit. Rejecting or cancelling after intake retains that draft; rejection leaves schedule and procurement/inventory unchanged **from the interrupted state**.
 - The browser now sends the displayed proposal's full hash and session identity. Offline checks exercise exact review binding, SQLite decision races, terminal rejection, stale-state refusal, in-process/fresh-process resume, and server reconstruction with the same runtime directory. Browser rendering and live-provider behavior are not established by these tests.
-- The repaired bounded domain passes 49 planning/validation tests: complete feasible allocations or explicit refusal, exact source-removing moves, pending procurement without received stock, and allocation-derived drafts. The original 11 tests, 36 approval/session tests, five offline evidence-CLI tests, and 15 restart/recovery-boundary cases also pass (116 passing checks); five HTTP-input cases remain RED. Task 3 changes still require independent review.
+- The full offline suite passes **262 tests**, including bounded planning/validation, exact approval binding, conversations, distinct HTTP inputs, corrections/cancellation, concurrent preparation/decision boundaries and real-process restart recovery. No failures are hidden with `xfail`. Independent spec and quality reviews passed. A separate real-Chromium run passed six recovery scenarios with no page errors; microphone and live-provider validation remain separate.
 - The corrected synthetic fixture and revision-advancing intake change current proposal hashes. Historical Bedrock reports below were not regenerated and do not validate the repaired planner or approval boundary.
 - Stored [Bedrock approval](evidence/bedrock-approval.json) and [rejection](evidence/bedrock-rejection.json) reports cover separate fixed-scenario CLI runs. They are **not live Bedrock UI evidence**, nor proof of schedule feasibility. The current web route uses the offline deterministic model.
 - Speech recognition/synthesis are browser-dependent simulation features. The noise toggle changes guidance only; hold-to-talk and real-shop acoustic reliability are not verified.
+- **Before enabling a live provider:** add and test explicit tool-call and wall-time budgets with fail-closed interruption/recovery. The current deterministic model follows a fixed tool sequence; that is not a general execution budget. Task 4 budget work, live integration and microphone QA remain outstanding.
 
 Publication remains a separate approval gate; this repair task does not authorize a public-repository change or submission. Required Product Feedback is separate from the optional [friction log](FRICTION_LOG.md); neither is complete submission evidence here.
 
-## Run the fixed-scenario demo
+## Run the offline conversation demo
 
 ```bash
 uv sync --locked
@@ -25,7 +26,19 @@ uv run python -m shop_voice.web --runtime-dir "$HOME/.local/state/shop-voice/dem
 # open http://127.0.0.1:8765
 ```
 
-The page accepts typed or browser-transcribed text but currently runs the same fixture regardless. Approve/reject demonstrates persistence and a subprocess resume, **not a request-driven scheduling recommendation**. Repeating the fixture in the same shop refuses the duplicate order rather than replacing the prior session. The launcher requires an explicit persistent directory (`--runtime-dir`, or `SHOP_VOICE_RUNTIME_DIR`) and prints its path. Restart with the same command to retain reviews and results. Reset is explicit and non-destructive: select a new empty runtime directory; the launcher never clears an existing shop. It binds only to `127.0.0.1`; `SHOP_VOICE_PORT` defaults to 8765 (0 requests an ephemeral port, which is printed). No real purchasing or message sending occurs.
+Try `Can we fit 12 polos by Tuesday?` for a read-only feasibility preview, or `Create an order for 12 polos by Tuesday` for a reviewable draft. `Create an order for caps` asks for missing details; follow with `20 by Friday`. Before approval, `Actually make that 12 polos by Tuesday` corrects the same draft and invalidates the previous session; `cancel` disarms it. Unsupported/ambiguous text asks for clarification rather than inventing an order. Dates resolve against the fixed **September 7–11, 2026** synthetic calendar, never today's date. Only caps/polos, positive integer quantities and supported weekday/ISO deadlines are modeled.
+
+The launcher requires an explicit persistent directory (`--runtime-dir`, or `SHOP_VOICE_RUNTIME_DIR`) and prints its path. Restart with the same command to retain conversations, reviews and results. Reset is explicit and non-destructive: select a new empty runtime directory; the launcher never clears an existing shop. It binds only to `127.0.0.1`; `SHOP_VOICE_PORT` defaults to 8765 (0 requests an ephemeral port, which is printed). No real purchasing or message sending occurs. New conversations get distinct request IDs; repeating the separate CLI fixture still refuses duplicate fixture intake.
+
+### Conversation HTTP contract
+
+- `POST /api/start`: JSON object with nonempty `text`; optional paired `client_id` + `operation_id`; and, for a follow-up, paired `conversation_id` + integer `revision` from the last response. No provider/AWS fields are accepted. Omitted client/operation IDs are generated server-side, so callers needing safe retry **must supply and retain both**.
+- A retry must resend the **identical entire payload** and client/operation IDs, including its original revision. Reusing an operation with different data or sending a new operation against a stale revision returns 409. A new operation without a conversation ID creates a distinct conversation; it never recovers an unrelated fixture.
+- Responses include `conversation_id`, full snapshot `revision`, `draft_revision`, nested `conversation` (draft/status/issues), nullable `preview`, `session_id`, `preparation_id` and `proposal`, plus explicit offline interpretation/intake labels. `revision` is the full conversation CAS token, not the draft revision. A feasible create automatically prepares a proposal; an inquiry does not.
+- `GET /api/conversation?conversation_id=...` restores the current snapshot and reconciles any committed decision mirror. This read does not restart interrupted preparation; resend its original `POST /api/start` payload for that.
+- Shape/type errors return 400; domain/stale/operation conflicts return 409; unexpected preparation failures return 500. Failed attempts may retain draft intake; no matching live proposal association means the store refuses execution.
+
+The browser stores conversation and pending-operation identity locally. Historical operation receipts are labelled separately and never authorize review: the UI reconciles a current GET snapshot, rejects revision regressions, and guards asynchronous restores against newer interactions. Unknown outcomes retain the exact retry payload; definitive conflicts allow explicit discard after reconciliation, preserving the conversation for correction. The visible current draft shows product, quantity and deadline from the same snapshot as the approval identity. Executable JS regressions and six real-Chromium scenarios cover lost responses followed by correction/cancellation/approval/rejection, conflict recovery, and delayed restore after a new interaction.
 
 ## Approval boundary and local threat model
 
@@ -53,13 +66,21 @@ curl 'http://127.0.0.1:8765/api/result?session_id=REVIEWED_SESSION_ID&proposal_h
 
 Result reads require the exact session/hash and work after later intake, server restarts, or loss of SDK/checkpoint files. They report the original domain outcome and commit revision, not current shop freshness or SDK narration completion. No model/provider call is needed. Keep the reviewed identity; this is not a public list of all receipts.
 
-SQLite registration is authoritative checkpoint metadata. Publication writes a flushed temporary file then uses `os.replace`, with a persisted publication marker. If the process dies after registration or publication fails, repeating start can recover the original session/hash without reintake, after verifying the saved pending SDK interrupt and normal canonical/config/freshness checks. Publication errors include the session/hash. An existing malformed or mismatching published file is refused, never silently overwritten. For a partial **unpublished** file only, explicitly recover using the operator-owned Python entry point:
+SQLite registration is authoritative checkpoint metadata. Publication writes a flushed temporary file then uses `os.replace`, with a persisted publication marker. For a **conversation**, resend the exact original `POST /api/start` payload (same client/operation IDs) after a crash between registration and association. The reservation finds the original order/session/hash, associates the live draft, verifies the saved pending SDK interrupt and canonical/config/freshness checks, then publishes without another intake. A real HTTP server process is killed at this boundary in the test suite. Unassociated sessions cannot execute.
+
+For the **separate operator fixture**, use `run_workflow` with its original session ID to recover interrupted publication; a new HTTP request must not hijack it:
 
 ```bash
-uv run python -c 'from pathlib import Path; from shop_voice.workflow import run_workflow; print(run_workflow(Path("/path/to/runtime"), recover_checkpoint=True))'
+uv run python -c 'from pathlib import Path; from shop_voice.workflow import run_workflow; print(run_workflow(Path("/path/to/runtime"), session_id="ORIGINAL_SESSION_ID"))'
 ```
 
-Valid JSON that disagrees with the registered binding remains refused even with this flag. These tests cover process interruption, atomic publication failure and recovery, not power loss or a distributed DB+SDK transaction. Death before registration (for example during intake/model execution) remains outside this recovery gate. SDK narration is not automatically replayed.
+Publication errors include the session/hash. An existing malformed or mismatching published file is refused, never silently overwritten. For a partial **unpublished fixture** file only, explicitly recover using the operator-owned Python entry point:
+
+```bash
+uv run python -c 'from pathlib import Path; from shop_voice.workflow import run_workflow; print(run_workflow(Path("/path/to/runtime"), session_id="ORIGINAL_SESSION_ID", recover_checkpoint=True))'
+```
+
+Valid JSON that disagrees with the registered binding remains refused even with this flag. These tests cover process interruption, atomic publication failure and recovery, not power loss or a distributed DB+SDK transaction. Conversation tests also cover retry after a raised agent-construction failure; arbitrary process death before registration (for example mid-tool/model execution) is not established by that test. SDK narration is not automatically replayed. Recover pending work before introducing unrelated intake: canonical freshness checks deliberately refuse stale reviews.
 
 This is a **trusted local-files, single-operator demo**, not authentication or multi-tenancy. Hashes detect mismatches; they are not signatures, credentials, or proof that a human reviewed every field. Anyone able to edit the DB and runtime files or execute trusted server code is outside the protection boundary. Keep those files/configuration private and the HTTP server on loopback; loopback alone is not an authorization system. The cooperative runtime-wide lock uses POSIX `fcntl.flock`, tested on Linux, and is not Windows-portable. It protects SDK files only among cooperating processes, while SQLite independently serializes decisions. No production auth, malicious-local-writer resistance, or distributed filesystem guarantees are claimed.
 
@@ -75,14 +96,16 @@ uv run python -m pytest tests/test_planning_contract.py tests/test_schedule_vali
 # Approval/session safety and offline evidence-CLI compatibility
 uv run python -m pytest tests/test_approval_contract.py tests/test_restart_recovery.py tests/test_recovery_boundaries.py tests/test_evidence_cli.py -v
 
-# HTTP input regressions: five cases remain intentionally RED
-uv run python -m pytest tests/test_web_contract.py -v
+# Request interpretation, HTTP, retry and preparation integration (offline)
+uv run python -m pytest tests/test_web_contract.py tests/test_conversation_http.py tests/test_conversation_workflow.py -v
 
-# Full suite includes those known failures; it is not currently green
-uv run python -m pytest -q
+# Full suite: 262 passed
+uv run python -m pytest -q -o addopts='' --tb=short
+uv run ruff check .
+uv run ruff format --check .
 ```
 
-The HTTP/domain contract tests use real ephemeral loopback servers and isolated SQLite stores. Approval tests also inject state races and SDK failures. Restart checks launch three separate real `shop_voice.web` processes on ephemeral loopback ports with the same persistent runtime (flag and environment forms); each process is stopped in `finally`. Separate fresh interpreters exit immediately after domain commit or session registration to verify public result/start recovery. Evidence-CLI tests intercept cloud boundaries to check argument passing, or substitute deterministic provider constants and execute the actual CLI subprocess; temporary reports identify that offline provider. None calls Bedrock or hides defects with `xfail`. Historical evidence files remain unchanged.
+The HTTP/domain contract tests use real ephemeral loopback servers and isolated SQLite stores. Approval tests also inject state races and SDK failures. Restart checks launch three separate real `shop_voice.web` processes on ephemeral loopback ports with the same persistent runtime (flag and environment forms); each process is stopped in `finally`. Separate fresh interpreters exit immediately after domain commit or session registration to verify public result recovery, explicit fixture recovery, and exact-payload conversation start retry without duplicate intake. A separate check proves a new HTTP conversation does not recover an unrelated unpublished fixture. JSON shape/type tests require 400 with no canonical writes, including list/dict decision values that formerly disconnected the socket. Evidence-CLI tests intercept cloud boundaries to check argument passing, or substitute deterministic provider constants and execute the actual CLI subprocess; temporary reports identify that offline provider. None calls Bedrock or hides defects with `xfail`. Historical evidence files remain unchanged. These checks do not substitute for browser QA.
 
 ## Prior-work disclosure
 

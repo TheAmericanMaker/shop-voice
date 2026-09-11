@@ -166,7 +166,7 @@ def interpret_offline(text: str) -> Interpretation:
     if body in {"cancel", "cancel that request", "cancel that request. do not create an order"}:
         return Interpretation("cancel")
     intent = None
-    if match := re.match(r"can we do\s*", body):
+    if match := re.match(r"can we (?:do|fit)\s*", body):
         intent, body = Intent.INQUIRY, body[match.end() :]
     elif match := re.match(r"create an order(?: for\s*|$)", body):
         intent, body = Intent.CREATE, body[match.end() :]

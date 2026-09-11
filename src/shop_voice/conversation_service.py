@@ -70,6 +70,7 @@ class ConversationSnapshot:
     revision: int = 0
     preview: FeasibilityPreview | None = None
     session_id: str | None = None
+    preparation_id: str | None = None
 
 
 def _json(value: object) -> str:
@@ -106,6 +107,9 @@ class ConversationService:
                     client_id TEXT NOT NULL, operation_id TEXT NOT NULL,
                     payload TEXT NOT NULL, response TEXT NOT NULL,
                     PRIMARY KEY (client_id, operation_id));
+                CREATE TABLE IF NOT EXISTS conversation_preparations (
+                    preparation_id TEXT PRIMARY KEY, request_id TEXT NOT NULL,
+                    status TEXT NOT NULL, response TEXT);
                 CREATE TABLE IF NOT EXISTS conversation_session_invalidations (
                     session_id TEXT PRIMARY KEY, request_id TEXT NOT NULL,
                     reason TEXT NOT NULL);
@@ -175,12 +179,17 @@ class ConversationService:
             return snapshot
 
     def create(
-        self, *, client_id: str, operation_id: str, priority: int = 1
+        self,
+        *,
+        client_id: str,
+        operation_id: str,
+        priority: int = 1,
+        initial_text: str | None = None,
     ) -> ConversationSnapshot:
         return self._operation(
             client_id=client_id,
             operation_id=operation_id,
-            payload={"action": "create", "priority": priority},
+            payload={"action": "create", "priority": priority, "initial_text": initial_text},
             action=lambda connection: ConversationSnapshot(
                 new_conversation(request_id="request-" + uuid.uuid4().hex, priority=priority)
             ),
@@ -218,12 +227,22 @@ class ConversationService:
         client_id: str,
         operation_id: str,
     ) -> ConversationSnapshot:
-        if not isinstance(text, str):
-            raise ValueError("Text must be a string")  # noqa: TRY004 - domain input contract
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("Text must be a nonempty string")
 
         def transform(
             connection: sqlite3.Connection, previous: ConversationSnapshot
         ) -> ConversationSnapshot:
+            if (
+                previous.preparation_id
+                and connection.execute(
+                    "SELECT 1 FROM conversation_preparations WHERE preparation_id=? AND status='preparing'",
+                    (previous.preparation_id,),
+                ).fetchone()
+            ):
+                raise StaleConversationError(
+                    "Workflow preparation in progress; retry after preparation"
+                )
             shop = _decode_state(
                 connection.execute("SELECT payload FROM shop_state WHERE singleton = 1").fetchone()[
                     0
@@ -265,7 +284,14 @@ class ConversationService:
                         plan.procurement_actions,
                         conditional_on_materials=bool(plan.procurement_actions),
                     )
-            return ConversationSnapshot(conversation, preview=preview, session_id=session_id)
+            return ConversationSnapshot(
+                conversation,
+                preview=preview,
+                session_id=session_id,
+                preparation_id=previous.preparation_id
+                if conversation == previous.conversation
+                else None,
+            )
 
         return self._change(
             request_id,
@@ -321,7 +347,11 @@ class ConversationService:
                 raise ValueError("Unknown approval session")
             checkpoint = json.loads(row[0])
             plan, shop = self.store._validate_session(
-                connection, checkpoint, proposal_hash, {key: checkpoint[key] for key in CONFIG_KEYS}
+                connection,
+                checkpoint,
+                proposal_hash,
+                {key: checkpoint[key] for key in CONFIG_KEYS},
+                require_association=False,
             )
             if plan.target_order_id != request_id:
                 raise ValueError("Approval session target differs from conversation")
@@ -333,7 +363,23 @@ class ConversationService:
             )
             if shop.orders.get(request_id) != order:
                 raise ValueError("Canonical order differs from current draft")
-            return replace(previous, conversation=conversation, session_id=session_id, preview=None)
+            associated = replace(
+                previous, conversation=conversation, session_id=session_id, preview=None
+            )
+            if checkpoint.get("preparation_id") is not None:
+                if (
+                    checkpoint["preparation_id"] != previous.preparation_id
+                    or checkpoint["source"]["draft_revision"] != draft_revision
+                ):
+                    raise ValueError("Session preparation differs from current draft authorization")
+                connection.execute(
+                    "UPDATE conversation_preparations SET status='ready', response=? WHERE preparation_id=?",
+                    (
+                        _json(asdict(replace(associated, revision=previous.revision + 1))),
+                        previous.preparation_id,
+                    ),
+                )
+            return associated
 
         return self._change(
             request_id,

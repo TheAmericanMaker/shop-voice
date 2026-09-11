@@ -86,11 +86,20 @@ class ShopService:
     """Narrow deterministic boundary exposed to the Strands agent."""
 
     def __init__(
-        self, store: ShopStore, *, session_id: str | None = None, resuming: bool = False
+        self,
+        store: ShopStore,
+        *,
+        session_id: str | None = None,
+        resuming: bool = False,
+        extraction: RequestExtraction | None = None,
+        reserved: bool = False,
     ) -> None:
         self.store = store
         self.session_id = session_id
         self.resuming = resuming
+        self.extraction = extraction
+        self.reserved = reserved
+        self.preparation_error: str | None = None
         self.accepted_result: dict | None = None
         self._proposals: dict[str, Any] = {}
 
@@ -116,9 +125,15 @@ class ShopService:
                 priority=priority,
             ),
             catalog=CATALOG,
-            valid_days=set(valid_days),
+            valid_days=set(valid_days) | {day.date for day in state.calendar},
         )
-        self.store.add_order(order)
+        if self.reserved:
+            supplied = RequestExtraction(order_id, product_code, quantity, requested_day, priority)
+            if supplied != self.extraction or state.orders.get(order_id) != order:
+                self.preparation_error = "Model extraction differs from trusted confirmed request"
+                raise ValueError(self.preparation_error)
+        else:
+            self.store.add_order(order)
         return {
             "order_id": order.order_id,
             "requested_day": order.requested_day,
@@ -477,6 +492,7 @@ def _configured_model(
     model_id: str,
     aws_profile: str | None,
     aws_region: str | None,
+    extraction: RequestExtraction | None = None,
 ) -> Model:
     """Build the explicitly configured workflow model for a provider.
 
@@ -487,7 +503,9 @@ def _configured_model(
     if provider == WORKFLOW_PROVIDER:
         if model_id != WORKFLOW_MODEL_ID:
             raise ValueError("Deterministic workflow requires deterministic-workflow-model")
-        return DeterministicWorkflowModel(rush_order_extraction())
+        return DeterministicWorkflowModel(
+            extraction if extraction is not None else rush_order_extraction()
+        )
     if provider == BEDROCK_WORKFLOW_PROVIDER:
         if not aws_profile:
             raise ValueError("Bedrock requires an explicit AWS profile")
@@ -521,6 +539,7 @@ def _build_agent(
         model_id=model_id,
         aws_profile=aws_profile,
         aws_region=aws_region,
+        extraction=service.extraction,
     )
     session_manager = FileSessionManager(
         validate_session_id(service.session_id), storage_dir=str(runtime_dir)
@@ -544,6 +563,7 @@ def run_workflow(
     *,
     session_id: str | None = None,
     recover_checkpoint: bool = False,
+    extraction: RequestExtraction | None = None,
     provider: str = WORKFLOW_PROVIDER,
     model_id: str = WORKFLOW_MODEL_ID,
     aws_profile: str | None = None,
@@ -559,7 +579,9 @@ def run_workflow(
             candidates = [
                 cp
                 for cp in store.session_bindings()
-                if requested_session is None or cp["session_id"] == requested_session
+                if (requested_session is None or cp["session_id"] == requested_session)
+                and cp.get("preparation_id") is None
+                and (extraction is None or cp.get("extraction") == asdict(extraction))
             ]
             for cp in candidates:
                 path = runtime_dir / "checkpoints" / f"{cp['session_id']}.json"
@@ -597,6 +619,7 @@ def run_workflow(
             model_id=model_id,
             aws_profile=aws_profile,
             aws_region=aws_region,
+            extraction=extraction,
         )
 
 
@@ -612,6 +635,9 @@ def _run_workflow(
     model_id: str,
     aws_profile: str | None,
     aws_region: str | None,
+    extraction: RequestExtraction | None = None,
+    preparation_id: str | None = None,
+    source: dict | None = None,
 ) -> dict[str, object]:
     runtime_dir.mkdir(parents=True, exist_ok=True)
     db_path = runtime_dir / "shop.db"
@@ -619,9 +645,12 @@ def _run_workflow(
     store = ShopStore(db_path)
     if fresh:
         store.initialize(initial_state())
-    service = ShopService(store, session_id=session_id)
-    extraction = rush_order_extraction()
-    if extraction.order_id in store.load_state().orders:
+    fixture = extraction is None
+    extraction = extraction if extraction is not None else rush_order_extraction()
+    service = ShopService(
+        store, session_id=session_id, extraction=extraction, reserved=preparation_id is not None
+    )
+    if preparation_id is None and extraction.order_id in store.load_state().orders:
         raise ValueError("Duplicate fixed-fixture request: order already exists; use a fresh shop")
     if (runtime_dir / f"session_{session_id}").exists():
         raise ValueError("Session already exists")
@@ -658,7 +687,16 @@ def _run_workflow(
         " fields. Then execute the complete workflow for the new order"
         " through the remaining tools, ending with apply_production_plan."
     )
+    if not fixture:
+        prompt = (
+            "Offline deterministic interpretation. Confirmed request fields: "
+            + json.dumps(asdict(extraction), sort_keys=True)
+            + ". Use these exact trusted fields; do not reinterpret or change them. "
+            "Run the eight-tool workflow and stop at human review. Intake is a draft, not an accepted job."
+        )
     result = agent(prompt)
+    if service.preparation_error:
+        raise ValueError(service.preparation_error)
     interrupts = list(result.interrupts or [])
     if result.stop_reason != "interrupt" or len(interrupts) != 1:
         raise RuntimeError("Expected exactly one real Strands interrupt")
@@ -688,8 +726,16 @@ def _run_workflow(
         "aws_profile": aws_profile,
         "aws_region": aws_region,
     }
+    if not fixture:
+        checkpoint["extraction"] = asdict(extraction)
+    if preparation_id is not None:
+        checkpoint["preparation_id"] = preparation_id
+        checkpoint["source"] = source
     store.bind_session(checkpoint)
-    _publish_checkpoint(runtime_dir, store, checkpoint)
+    # Conversational sessions remain disarmed until live association. The caller
+    # publishes only after association and can recover this registration window.
+    if preparation_id is None:
+        _publish_checkpoint(runtime_dir, store, checkpoint)
     return checkpoint
 
 
@@ -726,7 +772,14 @@ def workflow_result(runtime_dir, *, session_id, proposal_hash):
 
 def _restore_pending(runtime_dir, store, checkpoint, proposal_hash, config):
     store.validate_session(checkpoint, proposal_hash, config)
-    service = ShopService(store, session_id=checkpoint["session_id"], resuming=True)
+    service = ShopService(
+        store,
+        session_id=checkpoint["session_id"],
+        resuming=True,
+        extraction=RequestExtraction(**checkpoint["extraction"])
+        if "extraction" in checkpoint
+        else None,
+    )
     agent = _build_agent(
         runtime_dir,
         service,

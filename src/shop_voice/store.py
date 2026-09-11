@@ -505,17 +505,22 @@ class ShopStore:
             raise StaleStateError("Domain state changed after the interrupt checkpoint")
         return plan, state
 
-    def _validate_session(self, connection, checkpoint, reviewed_hash, config):
+    def _validate_session(
+        self, connection, checkpoint, reviewed_hash, config, *, require_association=True
+    ):
         session_id = validate_session_id(checkpoint.get("session_id"))
         # Conversation corrections disarm pending execution under the same DB
         # write lock as the draft CAS. Older stores need no schema migration.
-        if connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' "
-            "AND name = 'conversation_session_invalidations'"
-        ).fetchone() and connection.execute(
-            "SELECT 1 FROM conversation_session_invalidations WHERE session_id = ?",
-            (session_id,),
-        ).fetchone():
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'conversation_session_invalidations'"
+            ).fetchone()
+            and connection.execute(
+                "SELECT 1 FROM conversation_session_invalidations WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+        ):
             raise ValueError("Approval session invalidated by conversation correction")
         row = connection.execute(
             "SELECT binding, status FROM workflow_sessions WHERE session_id = ?", (session_id,)
@@ -526,6 +531,33 @@ class ShopStore:
             raise ValueError(
                 f"Session already decided: terminal {row['status']}; read result with session_id and proposal_hash"
             )
+        if (
+            require_association
+            and connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'conversations'"
+            ).fetchone()
+        ):
+            live = connection.execute(
+                "SELECT payload FROM conversations WHERE request_id=?",
+                (checkpoint.get("target_order_id"),),
+            ).fetchone()
+            if live is not None:
+                snapshot = json.loads(live[0])
+                conversation = snapshot["conversation"]
+                proposal = conversation.get("proposal") or {}
+                if (
+                    snapshot.get("session_id") != session_id
+                    or conversation["status"] != "awaiting_approval"
+                    or proposal.get("proposal_hash") != reviewed_hash
+                    or proposal.get("draft_revision") != conversation["revision"]
+                    or (
+                        checkpoint.get("preparation_id") is not None
+                        and snapshot.get("preparation_id") != checkpoint["preparation_id"]
+                    )
+                ):
+                    raise ValueError(
+                        "Session is not associated with the matching live conversation"
+                    )
         return self._validate_binding(connection, checkpoint, reviewed_hash, config)
 
     def validate_session(self, checkpoint, reviewed_hash, config):

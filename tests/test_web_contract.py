@@ -50,7 +50,9 @@ def post(address, payload):
 def test_distinct_texts_change_intake_fields(tmp_path):
     actual = []
     # Fresh shops isolate input handling from the separate shared-session bug.
-    for index, text in enumerate(("90 caps by Friday", "12 polos by Tuesday")):
+    for index, text in enumerate(
+        ("Create an order for 90 caps by Friday", "Create an order for 12 polos by Tuesday")
+    ):
         with running_shop(tmp_path / str(index)) as (address, store):
             before = store.load_state()
             status, body = post(address, {"text": text})
@@ -59,7 +61,12 @@ def test_distinct_texts_change_intake_fields(tmp_path):
             added = [order for oid, order in after.orders.items() if oid not in before.orders]
             assert len(added) == 1, added
             order = added[0]
-            actual.append((order.product_code, order.quantity, order.requested_day))
+            # Compare calendar meaning, not legacy weekday vs canonical ISO spelling.
+            matching_days = [
+                day for day in before.calendar if order.requested_day in {day.day, day.date}
+            ]
+            assert len(matching_days) == 1, order.requested_day
+            actual.append((order.product_code, order.quantity, matching_days[0].day))
     assert actual == [("CAP-EMB", 90, "Friday"), ("POLO-EMB", 12, "Tuesday")]
 
 

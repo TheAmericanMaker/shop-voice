@@ -304,7 +304,9 @@ def post(address, path, payload):
 
 def test_server_restart_restores_exact_review(tmp_path):
     with server_at(tmp_path) as address:
-        status, body = post(address, "/api/start", {"text": "90 caps by Friday"})
+        status, body = post(
+            address, "/api/start", {"text": "Create an order for 90 caps by Friday"}
+        )
         assert status == 200, body
         assert body.get("session_id"), body
         reviewed = {
