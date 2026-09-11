@@ -24,6 +24,13 @@ function app(saved = {}) {
       removeItem: k => storage.delete(k) },
     crypto: { randomUUID: () => `uuid-${++uuid}` }, window: {}, encodeURIComponent,
     fetch: (path, options = {}) => new Promise((resolve, reject) => {
+      if (path === '/api/operations' && !scenario.startsWith('stop-')) {
+        const reservation = JSON.parse(options.body);
+        assert.ok(['/api/start', '/api/decide'].includes(reservation.path));
+        assert.equal(typeof reservation.payload, 'object');
+        resolve({ok: true, status: 200, json: async () => ({operation_id: `cap-${++uuid}`})});
+        return;
+      }
       requests.push({ path, options, reject, reply(body, status = 200) {
         resolve({ ok: status >= 200 && status < 300, status, json: async () => body });
       } });
@@ -186,8 +193,111 @@ async function reconcileSuperseded() {
   assert.equal(snapshot(a), before, 'Send finalizer cannot release newer restore busy ownership');
   latest.reply(view('A', 4)); await tick(); assert.equal(a.state('busy'), false);
 }
+async function launchControlRetry(mode) {
+  const a = app();
+  await a.send('12 caps');
+  const reservation = a.next('POST');
+  const exact = JSON.parse(reservation.options.body);
+  reservation.reply({operation_id:'old-cap'}); await tick();
+  const launch = a.next('POST');
+  let stop;
+  if (mode === 'prelaunch') { await a.click('stop'); stop = a.next('POST'); }
+  launch.reply({error:'Unknown, used, or mismatched operation', error_kind:'operation_control'}, 409);
+  await tick();
+  assert.equal(a.state('pendingState.status'), 'unknown', 'Launch refusal is not durable message refusal');
+  if (stop) {
+    stop.reply({operation_id:'old-cap', status:'stopped', response:null}); await tick();
+    assert.match(a.elements.get('stop-status').textContent, /^Stopped/);
+  }
+  assert.equal(JSON.stringify(a.state('pendingOperation')), JSON.stringify(exact.payload));
+  assert.equal(a.elements.get('discard').hidden, true);
+  await a.click('retry');
+  const fresh = a.next('POST');
+  assert.equal(fresh.path, '/api/operations');
+  assert.equal(fresh.options.body, reservation.options.body);
+  fresh.reply({operation_id:'fresh-cap'}); await tick();
+  const retry = a.next('POST');
+  assert.equal(retry.path, '/api/start');
+  assert.equal(retry.options.headers['X-Shop-Operation'], 'fresh-cap');
+  assert.equal(retry.options.body, launch.options.body);
+  retry.reply(view('A', 3)); await tick();
+  a.next('GET').reply(view('A', 3)); await tick();
+  assert.equal(a.state('pendingOperation'), null);
+  assert.equal(a.state('busy'), false);
+  assert.equal(a.state('current.conversation_id'), 'A');
+}
+async function stopRace(mode) {
+  const a = app();
+  if (['completed', 'original-completed', 'wrong-cap', 'wrong-receipt'].includes(mode)) {
+    a.state("reviewed = {session_id:'session', proposal_hash:'hash'}; updateControls()");
+    await a.click('approve');
+    const reservation = a.next('POST');
+    const exact = JSON.parse(reservation.options.body);
+    assert.deepEqual(exact, {path:'/api/decide', payload:{decision:'approve', session_id:'session', proposal_hash:'hash'}});
+    reservation.reply({operation_id:'decision-cap'}); await tick();
+    const launch = a.next('POST');
+    await a.click('stop'); const stop = a.next('POST');
+    const receipt = {status:'applied', decision:'approve', session_id:'session', proposal_hash:'hash',
+      audit:[{sequence:7}], narration_warning:'Decision committed; narration interrupted'};
+    if (mode === 'original-completed') { launch.reply(receipt); await tick(); }
+    stop.reply({operation_id: mode === 'wrong-cap' ? 'other' : 'decision-cap', status:'completed',
+      response:{status:200, body: mode === 'wrong-receipt' ? {...receipt, session_id:'other'} : receipt}}); await tick();
+    if (mode.startsWith('wrong-')) {
+      assert.match(a.elements.get('stop-status').textContent, /not confirmed/);
+      assert.doesNotMatch(a.elements.get('receipt').textContent, /Exact decision receipt/); return;
+    }
+    assert.equal(a.elements.get('receipt').textContent, 'Exact decision receipt: ' + JSON.stringify(receipt));
+    assert.match(a.elements.get('stop-status').textContent, /did not undo/);
+    assert.equal(a.elements.get('audit-body').textContent, JSON.stringify(receipt.audit, null, 2));
+    const before = snapshot(a); launch.reject(new Error('lost response')); await tick();
+    assert.equal(snapshot(a), before); return;
+  }
+  assert.equal(a.elements.get('stop').disabled, true);
+  await a.send('12 caps');
+  const reserve = a.next('POST'); assert.equal(reserve.path, '/api/operations');
+  const payload = JSON.parse(reserve.options.body).payload;
+  assert.equal(JSON.stringify(payload), JSON.stringify(a.state('pendingOperation')));
+  if (mode === 'reserve-new') {
+    await a.click('new'); const before = snapshot(a);
+    reserve.reply({operation_id: 'old'}); await tick();
+    assert.equal(snapshot(a), before); assert.equal(a.requests.length, 0); return;
+  }
+  reserve.reply({operation_id: 'cap'}); await tick();
+  const launch = a.next('POST'); assert.equal(launch.path, '/api/start');
+  assert.equal(launch.options.headers['X-Shop-Operation'], 'cap');
+  await a.click('stop'); const stop = a.next('POST');
+  assert.equal(stop.path, '/api/stop'); assert.deepEqual(JSON.parse(stop.options.body), {operation_id:'cap'});
+  if (mode === 'new') {
+    await a.click('new'); await a.send('20 polos'); const before = snapshot(a);
+    stop.reply({operation_id:'cap', status:'stopped', response:null}); launch.reject(new Error('old')); await tick();
+    assert.equal(snapshot(a), before); return;
+  }
+  if (mode.startsWith('original-')) {
+    launch.reply({error:'Execution cancelled'}, 500); await tick();
+    if (mode === 'original-failure') stop.reject(new Error('lost'));
+    else stop.reply({operation_id:'cap', status:'stopped', response:{status:500, body:{error:'Execution cancelled'}}});
+    await tick();
+    assert.match(a.elements.get('stop-status').textContent,
+      mode === 'original-failure' ? /not confirmed/ : /^Stopped/);
+    assert.equal(JSON.stringify(a.state('pendingOperation')), JSON.stringify(payload)); return;
+  }
+  if (mode === 'lost') {
+    stop.reject(new Error('lost')); await tick();
+    assert.match(a.elements.get('stop-status').textContent, /unknown|not confirmed/i);
+    assert.doesNotMatch(a.elements.get('stop-status').textContent, /^Stopped/); return;
+  }
+  stop.reply({operation_id:'cap', status:'stopped', response:{status:500, body:{error:'interrupted'}}}); await tick();
+  assert.equal(a.state('busy'), false);
+  assert.equal(JSON.stringify(a.state('pendingOperation')), JSON.stringify(payload));
+  assert.match(a.elements.get('stop-status').textContent, /draft|intake/i);
+  await a.click('retry'); const retry = a.next('POST');
+  assert.deepEqual(JSON.parse(retry.options.body).payload, payload);
+  const before = snapshot(a); launch.reply(view('OLD', 3)); await tick(); assert.equal(snapshot(a), before);
+}
 (async () => {
-  if (scenario.startsWith('receipt-')) await receipt(scenario.slice(8));
+  if (scenario.startsWith('stop-launch-')) await launchControlRetry(scenario.slice(12));
+  else if (scenario.startsWith('stop-')) await stopRace(scenario.slice(5));
+  else if (scenario.startsWith('receipt-')) await receipt(scenario.slice(8));
   else if (['restore-success', 'restore-error', 'restore-network'].includes(scenario)) await restoreRace(scenario.slice(8));
   else if (scenario === 'revision-floor') await revisionFloor();
   else if (scenario === 'conflict') await conflict();

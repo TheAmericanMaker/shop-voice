@@ -4,6 +4,22 @@ A single-page app that simulates a voice conversation with Shop Voice. The
 user speaks (or types) a rush order; the agent orchestrates the workflow and
 stops at the approval gate. The page shows the tool trail, the proposal, the
 interrupt, and the audit chain, with reject and approve paths.
+
+Explicit operation-bound browser Stop: reserve POST /api/operations
+with {path: '/api/start' or '/api/decide', payload: exact POST object}; send the
+returned operation_id in X-Shop-Operation on that POST. POST /api/stop with only
+operation_id waits for termination/reaping and returns the original handler's
+response when available. A successful committed decision is reported completed,
+never undone. Stop is not a domain cancellation. Unknown/used tokens refuse;
+reservations are server-local, single-use, bounded to 256 outstanding entries,
+with a 60-second monotonic TTL for unused inactive entries (never active work),
+and are not authentication. Legacy requests without a header remain supported.
+A stopped/uncertain start must retry the identical durable payload using a new
+reservation; reconcile the same conversation before deliberately changing it.
+Decisions recover via /api/result with the original session_id/proposal_hash.
+Disconnecting or opening another view does not signal cancellation: the owned
+worker remains subject to its execution deadline. New conversation only detaches
+the view; it never implicitly stops a worker. This remains an offline simulation.
 """
 
 from __future__ import annotations
@@ -12,10 +28,12 @@ import argparse
 import json
 import os
 import sys
+import threading
 import uuid
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
 from shop_voice.conversation import ConversationStatus, Intent
@@ -48,6 +66,7 @@ pre { background: #0b1220; padding: .8rem; border-radius: 8px; overflow-x: auto;
 .voice { color: #93c5fd; }
 .agent { color: #86efac; }
 .muted { color: #94a3b8; }
+#receipt, pre { overflow-wrap: anywhere; }
 .carousel { display: flex; gap: .6rem; overflow-x: auto; padding-bottom: .4rem; }
 .tile { min-width: 200px; background: #0b1220; border: 1px solid #334155;
         border-radius: 8px; padding: .7rem; }
@@ -72,6 +91,8 @@ pre { background: #0b1220; padding: .8rem; border-radius: 8px; overflow-x: auto;
   <input id="typed" placeholder="Create an order for 20 caps by Friday" size="40">
   <button id="send">Send</button>
   <button id="retry" class="secondary">Retry / restore</button>
+  <button id="stop" class="danger" disabled>Stop this operation</button>
+  <p id="stop-status" class="muted" hidden></p>
   <button id="new" class="secondary">New conversation</button>
   <p id="pending-status" class="muted" hidden></p>
   <button id="discard" class="secondary" hidden>Discard refused retry and edit</button>
@@ -99,6 +120,7 @@ let requestGeneration = 0;
 let restoreToken = 0;
 let current = null;
 let busy = false;
+let activeOperation = null;
 let refusedReconciled = false;
 const knownRevisions = JSON.parse(localStorage.getItem('shop-voice-revisions') || '{}');
 const clientId = localStorage.getItem('shop-voice-client') || crypto.randomUUID();
@@ -114,6 +136,8 @@ const updateControls = () => {
   for (const id of ['approve', 'reject']) $(id).disabled = busy || !reviewed || !!pendingOperation;
   // New only detaches this view; it does not cancel any server operation.
   $('new').disabled = false;
+  $('stop').disabled = !activeOperation?.cap || activeOperation.stopping
+    || activeOperation.generation !== requestGeneration;
   const refused = pendingOperation && pendingState?.status === 'refused';
   $('discard').hidden = !refused;
   $('discard').disabled = busy || !refusedReconciled;
@@ -141,13 +165,74 @@ const say = (who, text, spoken) => {
   $('transcript').appendChild(p);
   if (spoken) speak(text);
 };
-const post = async (path, body) => {
+const post = async (path, body, cap = null) => {
   const r = await fetch(path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(cap ? {'X-Shop-Operation': cap} : {}) },
     body: JSON.stringify(body || {}),
   });
   return { body: await r.json(), status: r.status, ok: r.ok };
+};
+// Capabilities are transient; the durable message payload is never rewritten.
+const operationPost = async (path, payload, generation) => {
+  const exact = JSON.parse(JSON.stringify(payload));
+  const op = { generation, path, exact, cap: null, stopping: false, settled: false };
+  activeOperation = op;
+  const owns = () => activeOperation === op && generation === requestGeneration;
+  $('stop-status').hidden = true;
+  try {
+    const reservation = await post('/api/operations', {path, payload: exact});
+    if (!owns()) throw new Error('View detached before launch');
+    if (!reservation.ok || !reservation.body.operation_id) {
+      throw new Error(reservation.body.error || 'Operation reservation failed');
+    }
+    op.cap = reservation.body.operation_id;
+    const stopped = new Promise(resolve => { op.finishStop = resolve; });
+    updateControls();
+    // No event-loop yield between publishing the capability and launching; a
+    // Stop arriving first at the server invalidates this exact reservation.
+    return await Promise.race([post(path, exact, op.cap), stopped]);
+  } finally {
+    op.settled = true;
+    if (owns() && !op.stopping) { activeOperation = null; updateControls(); }
+  }
+};
+$('stop').onclick = async () => {
+  const op = activeOperation;
+  const owns = () => activeOperation === op && op.generation === requestGeneration;
+  if (!op?.cap || op.stopping || !owns()) return;
+  op.stopping = true;
+  $('stop-status').hidden = false;
+  $('stop-status').textContent = 'Stop requested; waiting for server confirmation.';
+  updateControls();
+  try {
+    const result = await post('/api/stop', {operation_id: op.cap});
+    if (!owns()) return;
+    const r = result.body;
+    const receipt = r.response?.body;
+    const exactDecision = op.path !== '/api/decide' || (receipt
+      && ['session_id', 'proposal_hash', 'decision'].every(key => receipt[key] === op.exact[key])
+      && receipt.status === (op.exact.decision === 'approve' ? 'applied' : 'rejected'));
+    if (!result.ok || r.operation_id !== op.cap || !['stopped', 'completed'].includes(r.status)
+        || (r.status === 'completed' && (r.response?.status !== 200 || !exactDecision))) {
+      throw new Error(r.error || 'Invalid Stop confirmation');
+    }
+    $('stop-status').textContent = r.status === 'completed'
+      ? 'Operation completed. Stop did not undo the committed result.'
+      : 'Stopped execution. Draft intake may remain. Retry the exact message; restore before deliberate correction.';
+    op.finishStop(r.status === 'completed'
+      ? {body: r.response.body, status: 200, ok: true}
+      : {body: {error: 'Execution stopped; durable outcome requires reconciliation'}, status: 503, ok: false});
+  } catch (error) {
+    if (!owns()) return;
+    $('stop-status').textContent = 'Stop not confirmed; outcome unknown: ' + error;
+  } finally {
+    if (owns()) {
+      op.stopping = false;
+      if (op.settled) activeOperation = null;
+      updateControls();
+    }
+  }
 };
 const tile = (title, lines) => {
   const d = document.createElement('div');
@@ -267,10 +352,12 @@ const start = async (text) => {
   say('voice', 'You: ' + text);
   setBusy(true);
   try {
-    const { body: r, status, ok } = await post('/api/start', pendingOperation);
+    const { body: r, status, ok } = await operationPost('/api/start', pendingOperation, generation);
     if (generation !== requestGeneration) return;
     if (!ok || r.error) {
-      const refused = status >= 400 && status < 500 && ![408, 425, 429].includes(status);
+      // A rejected transient capability says nothing about the durable message.
+      const refused = r.error_kind !== 'operation_control'
+        && status >= 400 && status < 500 && ![408, 425, 429].includes(status);
       pendingState = { status: refused ? 'refused' : 'unknown', error: r.error || 'Request failed' };
       savePending();
       $('status').textContent = refused ? 'Message refused: ' + pendingState.error
@@ -304,10 +391,12 @@ const decide = async (decision) => {
   const generation = ++requestGeneration;
   setBusy(true);
   try {
-    const { body: r, ok } = await post('/api/decide', { decision,
-      session_id: reviewed.session_id, proposal_hash: reviewed.proposal_hash });
+    const { body: r, ok } = await operationPost('/api/decide', { decision,
+      session_id: reviewed.session_id, proposal_hash: reviewed.proposal_hash }, generation);
     if (generation !== requestGeneration) return;
     if (!ok || r.error) { $('status').textContent = r.error || 'Decision failed'; return; }
+    $('receipt').hidden = false;
+    $('receipt').textContent = 'Exact decision receipt: ' + JSON.stringify(r);
     const spoken = r.status === 'applied'
       ? 'Approved. The exact reviewed plan was applied once.'
       : 'Rejected. Schedule and procurement are unchanged; draft intake is retained, not accepted.';
@@ -350,6 +439,8 @@ $('discard').onclick = () => {
 $('new').onclick = () => {
   ++requestGeneration;
   ++restoreToken;
+  activeOperation = null;
+  $('stop-status').hidden = true;
   current = reviewed = pendingOperation = pendingState = null;
   refusedReconciled = false;
   savePending();
@@ -394,8 +485,76 @@ $('noise').onchange = () => {
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "ShopVoice/0.1"
+    _operations_lock = threading.Lock()
+    reservation_ttl = 60.0
+
+    def _operations(self):
+        # Called under the lock; identities never survive a server restart.
+        if not hasattr(self.server, "operations"):
+            self.server.operations = {}
+        operations = self.server.operations
+        now = monotonic()
+        for token, operation in list(operations.items()):
+            if not operation["active"] and now >= operation["expires_at"]:
+                del operations[token]
+        return operations
+
+    def _handle_operation_control(self, payload):
+        try:
+            with self._operations_lock:
+                operations = self._operations()
+                if self.path == "/api/operations":
+                    if (
+                        set(payload) != {"path", "payload"}
+                        or payload["path"] not in ("/api/start", "/api/decide")
+                        or not isinstance(payload["payload"], dict)
+                    ):
+                        raise ValueError("Reserve only an exact start or decision payload")
+                    for key in list(operations):
+                        if operations[key]["done"].is_set():
+                            del operations[key]
+                    if len(operations) >= 256:
+                        raise ValueError("Operation capacity reached")
+                    token = uuid.uuid4().hex
+                    operations[token] = {
+                        "path": payload["path"],
+                        "payload": payload["payload"],
+                        "cancel": threading.Event(),
+                        "done": threading.Event(),
+                        "active": False,
+                        "expires_at": monotonic() + self.reservation_ttl,
+                        "response": None,
+                    }
+                    self._json({"operation_id": token})
+                    return
+                if set(payload) != {"operation_id"} or not isinstance(payload["operation_id"], str):
+                    raise ValueError("Stop requires only operation_id")
+                operation = operations.get(payload["operation_id"])
+                if operation is None or operation["done"].is_set():
+                    raise ValueError("Unknown or completed operation")
+                operation["cancel"].set()
+                if not operation["active"]:
+                    operation["done"].set()  # A later launch must refuse this reservation.
+            # Do not assert stopped until the handler has reaped its owned worker
+            # and recovered any exact committed receipt. No fetch abandonment.
+            operation["done"].wait()
+            response = operation["response"]
+            self._json(
+                {
+                    "status": "completed" if response and response["status"] == 200 else "stopped",
+                    "response": response,
+                    "reconcile": True,
+                    "operation_id": payload["operation_id"],
+                }
+            )
+        except ValueError as error:
+            self._json({"error": str(error), "error_kind": "operation_control"}, 409)
 
     def _json(self, payload: dict, status: int = 200) -> None:
+        if getattr(self, "operation", None) is not None and self.operation["response"] is None:
+            # A disconnected socket must not replace a committed receipt with
+            # the error response attempted by an outer exception handler.
+            self.operation["response"] = {"status": status, "body": payload}
         body = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -453,12 +612,42 @@ class Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError, UnicodeError) as error:
             self._json({"error": str(error)}, 400)
             return
-        if self.path == "/api/start":
-            self._handle_start(payload)
-        elif self.path == "/api/decide":
-            self._handle_decide(payload)
-        else:
-            self._json({"error": "not found"}, 404)
+        self.operation = None
+        if self.path in ("/api/operations", "/api/stop"):
+            self._handle_operation_control(payload)
+            return
+        token = self.headers.get("X-Shop-Operation")
+        if token is not None:
+            with self._operations_lock:
+                operation = self._operations().get(token)
+                if (
+                    operation is None
+                    or operation["done"].is_set()
+                    or operation["active"]
+                    or operation["path"] != self.path
+                    or json.dumps(operation["payload"], sort_keys=True)
+                    != json.dumps(payload, sort_keys=True)
+                ):
+                    self._json(
+                        {
+                            "error": "Unknown, used, or mismatched operation",
+                            "error_kind": "operation_control",
+                        },
+                        409,
+                    )
+                    return
+                operation["active"] = True
+                self.operation = operation
+        try:
+            if self.path == "/api/start":
+                self._handle_start(payload)
+            elif self.path == "/api/decide":
+                self._handle_decide(payload)
+            else:
+                self._json({"error": "not found"}, 404)
+        finally:
+            if self.operation is not None:
+                self.operation["done"].set()
 
     def _handle_start(self, payload: dict) -> None:
         runtime_dir = Path(self.server.runtime_dir)  # type: ignore[attr-defined]
@@ -494,6 +683,9 @@ class Handler(BaseHTTPRequestHandler):
                     json.dumps(payload),
                 ],
                 timeout=getattr(self.server, "execution_timeout", 60.0),
+                **(
+                    {"cancel": self.operation["cancel"]} if getattr(self, "operation", None) else {}
+                ),
             )
             if completed.returncode != 0:
                 error = completed.stdout.strip() or completed.stderr.strip()
@@ -539,6 +731,11 @@ class Handler(BaseHTTPRequestHandler):
                         proposal_hash,
                     ],
                     timeout=getattr(self.server, "execution_timeout", 60.0),
+                    **(
+                        {"cancel": self.operation["cancel"]}
+                        if getattr(self, "operation", None)
+                        else {}
+                    ),
                 )
                 refused = completed.returncode == 1 and any(
                     line.startswith("RESUME_REFUSED: ") for line in completed.stdout.splitlines()

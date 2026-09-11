@@ -5,7 +5,8 @@ is in flight. A slow call may exceed the deadline; we wait for it to finish,
 then refuse further work. This deliberately does NOT abandon timeout threads.
 Use sequential tool execution so no sibling write survives budget exhaustion.
 HTTP workers add hard timeout supervision in supervision.py. Direct SDK/operator
-CLI invocations remain cooperative-only; browser cancellation is not wired.
+CLI invocations remain cooperative-only. Explicit browser Stop uses the HTTP
+worker supervisor; New/disconnect do not implicitly cancel execution.
 """
 
 from dataclasses import dataclass

@@ -16,6 +16,18 @@ from shop_voice.web import INDEX_HTML
 @pytest.mark.parametrize(
     "scenario",
     [
+        "stop-launch-prelaunch",
+        "stop-launch-expired",
+        "stop-original-completed",
+        "stop-original-stopped",
+        "stop-original-failure",
+        "stop-wrong-cap",
+        "stop-wrong-receipt",
+        "stop-completed",
+        "stop-stopped",
+        "stop-lost",
+        "stop-new",
+        "stop-reserve-new",
         "receipt-awaiting_approval",
         "receipt-cancelled",
         "receipt-approved",

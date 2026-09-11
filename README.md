@@ -10,11 +10,11 @@ The local HTTP route interprets a limited caps/polos grammar, validates the draf
 
 - A feasible create request reserves a labelled **draft intake**, not an accepted job, before approval. Inquiries and incomplete requests can persist conversation metadata but do not write canonical orders, proposals, schedule, procurement or domain audit. Rejecting or cancelling after intake retains that draft; rejection leaves schedule and procurement/inventory unchanged **from the interrupted state**.
 - The browser now sends the displayed proposal's full hash and session identity. Offline checks exercise exact review binding, SQLite decision races, terminal rejection, stale-state refusal, in-process/fresh-process resume, and server reconstruction with the same runtime directory. Browser rendering and live-provider behavior are not established by these tests.
-- The full offline suite passes **290 tests**, including bounded planning/validation, exact approval binding, conversations, distinct HTTP inputs, corrections/cancellation, concurrent preparation/decision boundaries and real-process restart recovery. No failures are hidden with `xfail`. Independent spec and quality reviews passed. A separate real-Chromium run passed six recovery scenarios with no page errors; microphone and live-provider validation remain separate.
+- The full offline suite passes **311 tests**, including bounded planning/validation, exact approval binding, conversations, distinct HTTP inputs, corrections/cancellation, concurrent preparation/decision boundaries and real-process restart recovery. No failures are hidden with `xfail`. Integration and Stop follow-up spec and quality reviews passed. A separate real-Chromium run passed six recovery scenarios with no page errors; microphone and live-provider validation remain separate.
 - The corrected synthetic fixture and revision-advancing intake change current proposal hashes. Historical Bedrock reports below were not regenerated and do not validate the repaired planner or approval boundary.
 - Stored [Bedrock approval](evidence/bedrock-approval.json) and [rejection](evidence/bedrock-rejection.json) reports cover separate fixed-scenario CLI runs. They are **not live Bedrock UI evidence**, nor proof of schedule feasibility. The current web route uses the offline deterministic model.
 - Speech recognition/synthesis are browser-dependent simulation features. The noise toggle changes guidance only; hold-to-talk and real-shop acoustic reliability are not verified.
-- **Execution limits:** the SDK enforces operator-owned limits of 16 tool attempts, 16 model iterations, three invalid calls and a 60-second cooperative deadline per invocation. HTTP preparation/decision workers additionally have a 60-second supervised deadline: terminate, kill if necessary, and reap before responding. Committed decisions remain authoritative after timeout or abnormal exit, including exit code 1 without an explicit refusal. Direct SDK/operator CLIs remain cooperative-only. Supervisor cancellation is a caller-owned API; browser Stop/disconnect cancellation is not connected yet. Live integration and microphone QA remain outstanding.
+- **Execution limits:** the SDK enforces operator-owned limits of 16 tool attempts, 16 model iterations, three invalid calls and a 60-second cooperative deadline per invocation. HTTP preparation/decision workers additionally have a 60-second supervised deadline: terminate, kill if necessary, and reap before responding. Committed decisions remain authoritative after timeout or abnormal exit, including exit code 1 without an explicit refusal. Direct SDK/operator CLIs remain cooperative-only. Explicit browser Stop is connected to an operation-bound supervisor capability. New conversation and disconnect only detach the view; neither implicitly cancels execution. Live integration and microphone QA remain outstanding.
 
 Publication remains a separate approval gate; this repair task does not authorize a public-repository change or submission. Required Product Feedback is separate from the optional [friction log](FRICTION_LOG.md); neither is complete submission evidence here.
 
@@ -29,6 +29,39 @@ uv run python -m shop_voice.web --runtime-dir "$HOME/.local/state/shop-voice/dem
 Try `Can we fit 12 polos by Tuesday?` for a read-only feasibility preview, or `Create an order for 12 polos by Tuesday` for a reviewable draft. `Create an order for caps` asks for missing details; follow with `20 by Friday`. Before approval, `Actually make that 12 polos by Tuesday` corrects the same draft and invalidates the previous session; `cancel` disarms it. Unsupported/ambiguous text asks for clarification rather than inventing an order. Dates resolve against the fixed **September 7–11, 2026** synthetic calendar, never today's date. Only caps/polos, positive integer quantities and supported weekday/ISO deadlines are modeled.
 
 The launcher requires an explicit persistent directory (`--runtime-dir`, or `SHOP_VOICE_RUNTIME_DIR`) and prints its path. Restart with the same command to retain conversations, reviews and results. Reset is explicit and non-destructive: select a new empty runtime directory; the launcher never clears an existing shop. It binds only to `127.0.0.1`; `SHOP_VOICE_PORT` defaults to 8765 (0 requests an ephemeral port, which is printed). No real purchasing or message sending occurs. New conversations get distinct request IDs; repeating the separate CLI fixture still refuses duplicate fixture intake.
+
+### Explicit Stop
+
+The browser reserves an exact start/decision payload with `POST /api/operations`
+(`path`, `payload`) and sends its server-issued `operation_id` in `X-Shop-Operation`.
+`POST /api/stop` accepts only that capability, waits for terminate/kill/reap, and
+returns the same capability plus `stopped` or `completed` and the first handler
+response. Committed decisions are never undone. The UI validates the capability
+and completed decision session/hash/decision before accepting confirmation, even
+when the original response arrives first. Unknown outcomes retain the exact
+message retry payload; retry uses a fresh capability. Stop is not domain `cancel`.
+
+Unused, inactive reservations expire after 60 seconds of server monotonic time;
+expiry is enforced under the registry lock at reserve, launch and Stop lookups.
+Expired tokens refuse with 409 and cannot target fresh operations. Capacity is
+256 outstanding entries; active work is never expired solely because of age.
+Capabilities are server-local, single-use and not authentication. This is a
+trusted-local-files prototype, not a hostile multi-tenant security boundary.
+Direct SDK/operator CLI execution remains cooperative-only.
+
+Optional real Chromium Stop proof (existing host Playwright and Chromium required):
+
+```bash
+python3 tests/frontend_stop_browser.py --server-python "$PWD/.venv/bin/python3" \
+  --output /tmp/shop-voice-stop-proof-unique
+```
+
+Three real-server scenarios passed: reaped worker plus original-response-first
+Stop and exact retry, postcommit truthful completion, and New-view isolation.
+The harness labels its SIGTERM-ignoring worker delay and delayed Stop delivery;
+it does not fabricate successful backend responses. It writes fresh JSON and
+screenshots and tears down the ephemeral server. This is separate from the six
+existing browser recovery scenarios and does not establish microphone/cloud QA.
 
 ### Conversation HTTP contract
 
@@ -99,7 +132,7 @@ uv run python -m pytest tests/test_approval_contract.py tests/test_restart_recov
 # Request interpretation, HTTP, retry and preparation integration (offline)
 uv run python -m pytest tests/test_web_contract.py tests/test_conversation_http.py tests/test_conversation_workflow.py -v
 
-# Full suite: 290 passed
+# Full suite: 311 passed
 uv run python -m pytest -q -o addopts='' --tb=short
 uv run ruff check .
 uv run ruff format --check .
