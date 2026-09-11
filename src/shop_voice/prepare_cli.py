@@ -1,0 +1,23 @@
+"""Internal HTTP preparation worker; parent owns its hard execution deadline."""
+
+import json
+import sys
+from pathlib import Path
+
+from shop_voice.web import _start_operation
+
+
+def main():
+    try:
+        result = _start_operation(Path(sys.argv[1]), json.loads(sys.argv[2]))
+    except ValueError as error:
+        print(str(error))
+        raise SystemExit(2) from error
+    except Exception as error:
+        print(str(error))
+        raise SystemExit(1) from error
+    print("\nRESULT_JSON=" + json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()

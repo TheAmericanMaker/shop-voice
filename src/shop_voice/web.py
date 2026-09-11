@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import sys
 import uuid
 from dataclasses import asdict
@@ -22,6 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 from shop_voice.conversation import ConversationStatus, Intent
 from shop_voice.conversation_workflow import INTERPRETATION, ConversationWorkflow
 from shop_voice.sessions import validate_review_hash, validate_session_id
+from shop_voice.supervision import ExecutionStopped, supervise
 from shop_voice.workflow import workflow_result
 
 INDEX_HTML = """<!doctype html>
@@ -485,37 +485,21 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         try:
-            app = ConversationWorkflow(runtime_dir)
-            client = "http:" + payload.get("client_id", uuid.uuid4().hex)
-            operation = payload.get("operation_id", uuid.uuid4().hex)
-            if "conversation_id" not in payload:
-                previous = app.coordinator.create(
-                    client_id=client,
-                    operation_id=json.dumps(["create", operation]),
-                    initial_text=payload["text"],
-                )
-                request_id, revision = previous.conversation.request_id, previous.revision
-            else:
-                request_id, revision = payload["conversation_id"], payload["revision"]
-            snapshot = app.coordinator.send(
-                request_id,
-                text=payload["text"],
-                expected_revision=revision,
-                client_id=client,
-                operation_id=json.dumps(["send", operation]),
+            completed = supervise(
+                [
+                    sys.executable,
+                    "-m",
+                    "shop_voice.prepare_cli",
+                    str(runtime_dir),
+                    json.dumps(payload),
+                ],
+                timeout=getattr(self.server, "execution_timeout", 60.0),
             )
-            if (
-                snapshot.conversation.status == ConversationStatus.READY_TO_PLAN
-                and snapshot.conversation.draft.intent == Intent.CREATE
-            ):
-                snapshot = app.prepare(
-                    request_id,
-                    expected_revision=snapshot.revision,
-                    draft_revision=snapshot.conversation.revision,
-                    client_id=client,
-                    operation_id=json.dumps(["prepare", operation]),
-                )
-            self._json(_conversation_view(app, snapshot))
+            if completed.returncode != 0:
+                error = completed.stdout.strip() or completed.stderr.strip()
+                self._json({"error": error}, 409 if completed.returncode == 2 else 500)
+                return
+            self._json(_worker_result(completed.stdout))
         except ValueError as error:
             self._json({"error": str(error)}, 409)
         except Exception as error:  # noqa: BLE001 — retry original payload, never invent a review
@@ -541,23 +525,38 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             # Exercise the same explicit contract in a fresh interpreter.
-            completed = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "shop_voice.resume_cli",
-                    str(runtime_dir),
-                    decision,
-                    "--session-id",
-                    session_id,
-                    "--proposal-hash",
-                    proposal_hash,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=120,
-                check=False,
-            )
+            try:
+                completed = supervise(
+                    [
+                        sys.executable,
+                        "-m",
+                        "shop_voice.resume_cli",
+                        str(runtime_dir),
+                        decision,
+                        "--session-id",
+                        session_id,
+                        "--proposal-hash",
+                        proposal_hash,
+                    ],
+                    timeout=getattr(self.server, "execution_timeout", 60.0),
+                )
+                refused = completed.returncode == 1 and any(
+                    line.startswith("RESUME_REFUSED: ") for line in completed.stdout.splitlines()
+                )
+                if completed.returncode != 0 and not refused:
+                    raise ExecutionStopped(f"Execution worker exited {completed.returncode}")
+                if completed.returncode == 0 and "RESULT_JSON=" not in completed.stdout:
+                    raise ExecutionStopped("Execution worker exited without result")
+            except ExecutionStopped as error:
+                result = workflow_result(
+                    runtime_dir, session_id=session_id, proposal_hash=proposal_hash
+                )
+                if result["decision"] != decision:
+                    raise ValueError("A different decision is already committed") from error
+                result["narration_warning"] = f"Decision committed; narration interrupted: {error}"
+                from subprocess import CompletedProcess
+
+                completed = CompletedProcess([], 0, "RESULT_JSON=" + json.dumps(result), "")
             if completed.returncode != 0:
                 self._json({"error": completed.stdout.strip()}, 409)
                 return
@@ -601,6 +600,48 @@ class Handler(BaseHTTPRequestHandler):
             self._json({**result, "audit": audit, "conversation_warning": warning})
         except Exception as error:  # noqa: BLE001
             self._json({"error": str(error)}, 500)
+
+
+def _start_operation(runtime_dir, payload):
+    app = ConversationWorkflow(runtime_dir)
+    client = "http:" + payload.get("client_id", uuid.uuid4().hex)
+    operation = payload.get("operation_id", uuid.uuid4().hex)
+    if "conversation_id" not in payload:
+        previous = app.coordinator.create(
+            client_id=client,
+            operation_id=json.dumps(["create", operation]),
+            initial_text=payload["text"],
+        )
+        request_id, revision = previous.conversation.request_id, previous.revision
+    else:
+        request_id, revision = payload["conversation_id"], payload["revision"]
+    snapshot = app.coordinator.send(
+        request_id,
+        text=payload["text"],
+        expected_revision=revision,
+        client_id=client,
+        operation_id=json.dumps(["send", operation]),
+    )
+    if (
+        snapshot.conversation.status == ConversationStatus.READY_TO_PLAN
+        and snapshot.conversation.draft.intent == Intent.CREATE
+    ):
+        snapshot = app.prepare(
+            request_id,
+            expected_revision=snapshot.revision,
+            draft_revision=snapshot.conversation.revision,
+            client_id=client,
+            operation_id=json.dumps(["prepare", operation]),
+        )
+    return _conversation_view(app, snapshot)
+
+
+def _worker_result(stdout):
+    for line in stdout.splitlines():
+        marker = "RESULT_JSON="
+        if marker in line:
+            return json.loads(line.split(marker, 1)[1])
+    raise RuntimeError("Worker produced no result")
 
 
 def _conversation_view(app, snapshot):

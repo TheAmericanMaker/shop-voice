@@ -10,11 +10,11 @@ The local HTTP route interprets a limited caps/polos grammar, validates the draf
 
 - A feasible create request reserves a labelled **draft intake**, not an accepted job, before approval. Inquiries and incomplete requests can persist conversation metadata but do not write canonical orders, proposals, schedule, procurement or domain audit. Rejecting or cancelling after intake retains that draft; rejection leaves schedule and procurement/inventory unchanged **from the interrupted state**.
 - The browser now sends the displayed proposal's full hash and session identity. Offline checks exercise exact review binding, SQLite decision races, terminal rejection, stale-state refusal, in-process/fresh-process resume, and server reconstruction with the same runtime directory. Browser rendering and live-provider behavior are not established by these tests.
-- The full offline suite passes **262 tests**, including bounded planning/validation, exact approval binding, conversations, distinct HTTP inputs, corrections/cancellation, concurrent preparation/decision boundaries and real-process restart recovery. No failures are hidden with `xfail`. Independent spec and quality reviews passed. A separate real-Chromium run passed six recovery scenarios with no page errors; microphone and live-provider validation remain separate.
+- The full offline suite passes **290 tests**, including bounded planning/validation, exact approval binding, conversations, distinct HTTP inputs, corrections/cancellation, concurrent preparation/decision boundaries and real-process restart recovery. No failures are hidden with `xfail`. Independent spec and quality reviews passed. A separate real-Chromium run passed six recovery scenarios with no page errors; microphone and live-provider validation remain separate.
 - The corrected synthetic fixture and revision-advancing intake change current proposal hashes. Historical Bedrock reports below were not regenerated and do not validate the repaired planner or approval boundary.
 - Stored [Bedrock approval](evidence/bedrock-approval.json) and [rejection](evidence/bedrock-rejection.json) reports cover separate fixed-scenario CLI runs. They are **not live Bedrock UI evidence**, nor proof of schedule feasibility. The current web route uses the offline deterministic model.
 - Speech recognition/synthesis are browser-dependent simulation features. The noise toggle changes guidance only; hold-to-talk and real-shop acoustic reliability are not verified.
-- **Before enabling a live provider:** add and test explicit tool-call and wall-time budgets with fail-closed interruption/recovery. The current deterministic model follows a fixed tool sequence; that is not a general execution budget. Task 4 budget work, live integration and microphone QA remain outstanding.
+- **Execution limits:** the SDK enforces operator-owned limits of 16 tool attempts, 16 model iterations, three invalid calls and a 60-second cooperative deadline per invocation. HTTP preparation/decision workers additionally have a 60-second supervised deadline: terminate, kill if necessary, and reap before responding. Committed decisions remain authoritative after timeout or abnormal exit, including exit code 1 without an explicit refusal. Direct SDK/operator CLIs remain cooperative-only. Supervisor cancellation is a caller-owned API; browser Stop/disconnect cancellation is not connected yet. Live integration and microphone QA remain outstanding.
 
 Publication remains a separate approval gate; this repair task does not authorize a public-repository change or submission. Required Product Feedback is separate from the optional [friction log](FRICTION_LOG.md); neither is complete submission evidence here.
 
@@ -99,7 +99,7 @@ uv run python -m pytest tests/test_approval_contract.py tests/test_restart_recov
 # Request interpretation, HTTP, retry and preparation integration (offline)
 uv run python -m pytest tests/test_web_contract.py tests/test_conversation_http.py tests/test_conversation_workflow.py -v
 
-# Full suite: 262 passed
+# Full suite: 290 passed
 uv run python -m pytest -q -o addopts='' --tb=short
 uv run ruff check .
 uv run ruff format --check .

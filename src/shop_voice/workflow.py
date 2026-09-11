@@ -24,12 +24,19 @@ from strands import Agent, tool
 from strands.hooks import BeforeToolCallEvent, HookProvider, HookRegistry
 from strands.models import BedrockModel, Model
 from strands.session import FileSessionManager
+from strands.tools.executors import SequentialToolExecutor
 
 from shop_voice.domain import (
     CATALOG,
     RequestExtraction,
     initial_state,
     rush_order_extraction,
+)
+from shop_voice.execution_budget import (
+    ExecutionBudget,
+    ExecutionBudgetExceeded,  # noqa: F401 — public workflow failure type
+    ExecutionBudgetHook,
+    invoke_bounded,
 )
 from shop_voice.planning import (
     analyze_blockers,
@@ -46,6 +53,9 @@ WORKFLOW_MODEL_ID = "deterministic-workflow-model"
 BEDROCK_WORKFLOW_PROVIDER = "bedrock-workflow"
 BEDROCK_MODEL_ID = "amazon.nova-lite-v1:0"
 DEFAULT_AWS_REGION = "us-east-1"
+
+# Trusted operator policy, never read from request, checkpoint, or model input.
+EXECUTION_BUDGET = ExecutionBudget()
 
 _WORKFLOW_PROVIDERS = frozenset({WORKFLOW_PROVIDER, BEDROCK_WORKFLOW_PROVIDER})
 
@@ -554,7 +564,14 @@ def _build_agent(
         ),
         agent_id=agent_id,
         session_manager=session_manager,
-        hooks=[ProductionPlanApprovalHook(service, actor="shop-owner")],
+        hooks=[
+            ExecutionBudgetHook(EXECUTION_BUDGET),
+            ProductionPlanApprovalHook(service, actor="shop-owner"),
+        ],
+        # No concurrent tool worker may outlive a budget failure response.
+        tool_executor=SequentialToolExecutor(),
+        # Provider retries can sleep within a model call outside hook checks.
+        retry_strategy=None,
     )
 
 
@@ -694,7 +711,7 @@ def _run_workflow(
             + ". Use these exact trusted fields; do not reinterpret or change them. "
             "Run the eight-tool workflow and stop at human review. Intake is a draft, not an accepted job."
         )
-    result = agent(prompt)
+    result = invoke_bounded(agent, prompt)
     if service.preparation_error:
         raise ValueError(service.preparation_error)
     interrupts = list(result.interrupts or [])
@@ -856,7 +873,8 @@ def resume_workflow(
         warning = None
         stop_reason = "narration_failed"
         try:
-            result = agent(
+            result = invoke_bounded(
+                agent,
                 [
                     {
                         "interruptResponse": {
@@ -864,7 +882,7 @@ def resume_workflow(
                             "response": "y" if decision == "approve" else "n",
                         }
                     }
-                ]
+                ],
             )
             stop_reason = result.stop_reason
         except Exception as error:  # noqa: BLE001 — domain outcome already committed

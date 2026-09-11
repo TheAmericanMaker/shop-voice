@@ -113,14 +113,25 @@ def launcher(runtime, *, use_env=False, crash_after_registration=False):
         # Keep the real HTTP handler and SDK; kill the whole serving interpreter
         # after the SQLite registration commits, before conversation association.
         script = """
-import os
+import os, sys
 from shop_voice import web
+supervise = web.supervise
+child_script = '''
+import os
+from shop_voice import prepare_cli
 from shop_voice.store import ShopStore
 bind = ShopStore.bind_session
 def die(self, checkpoint):
     bind(self, checkpoint)
     os._exit(74)
 ShopStore.bind_session = die
+prepare_cli.main()
+'''
+def die_after_worker(args, **kwargs):
+    result = supervise([sys.executable, '-c', child_script, *args[3:]], **kwargs)
+    assert result.returncode == 74
+    os._exit(74)  # Child already reaped; now simulate lost HTTP connection.
+web.supervise = die_after_worker
 web.main()
 """
         args = [sys.executable, "-c", script]

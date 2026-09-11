@@ -1,7 +1,6 @@
 """Public boundary checks for durable outcomes and fail-closed checkpoints."""
 
 import json
-import subprocess
 import sys
 
 import pytest
@@ -13,7 +12,7 @@ from shop_voice import web, workflow
 @pytest.mark.parametrize("decision", ["approve", "reject"])
 def test_http_and_real_cli_sdk_failure_report_committed_outcome(tmp_path, monkeypatch, decision):
     cp = workflow.run_workflow(tmp_path)
-    run = subprocess.run
+    run = web.supervise
     script = """
 import sys
 from shop_voice import workflow, resume_cli
@@ -31,7 +30,7 @@ resume_cli.main()
         completed.append(result)
         return result
 
-    monkeypatch.setattr(web.subprocess, "run", injected_run)
+    monkeypatch.setattr(web, "supervise", injected_run)
     with server_at(tmp_path) as address:
         status, body = post(
             address,

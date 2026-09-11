@@ -6,13 +6,13 @@
 
 ## Current repair status — Task 4c offline integration
 
-The full offline suite now passes **262 tests**, with Ruff check/format and `git diff --check` passing. The former HTTP-input failures are resolved by request-driven integration, not by returning the fixture for every request. This is still a limited **OFFLINE deterministic interpretation** prototype: caps/polos, explicit integer quantities, and the synthetic September 7–11, 2026 calendar. Independent spec and quality reviews passed; six real-Chromium recovery scenarios passed with no page errors. Live-provider and microphone validation remain separate gates. No new live Bedrock runs were performed; historical cloud reports are unchanged.
+The full offline suite now passes **290 tests**, with Ruff check/format and `git diff --check` passing. The former HTTP-input failures are resolved by request-driven integration, not by returning the fixture for every request. This is still a limited **OFFLINE deterministic interpretation** prototype: caps/polos, explicit integer quantities, and the synthetic September 7–11, 2026 calendar. Independent spec and quality reviews passed; six real-Chromium recovery scenarios passed with no page errors. Live-provider and microphone validation remain separate gates. No new live Bedrock runs were performed; historical cloud reports are unchanged.
 
 The repaired planner allocates complete work into compatible free capacity on/before the deadline or refuses infeasible requests. Explicit whole-booking moves remove their source and conserve work. Procurement creates pending tasks rather than received stock; allocations remain conditional on materials. Operator drafts follow the actual allocation. The synthetic JERSEY fixture is now consistent (30 polos, six hours), changing the current proposal hash; historical cloud reports are not current validation.
 
 ```bash
 uv run python -m pytest -q -o addopts='' --tb=short
-# 262 passed
+# 290 passed
 uv run ruff check .
 uv run ruff format --check .
 git diff --check
@@ -28,7 +28,7 @@ Task 4c connects validated conversations to real SDK preparation: inquiries are 
 
 The [conversation API](README.md#conversation-http-contract) exposes payload-bound `POST /api/start` retry and `GET /api/conversation` restore, alongside unchanged exact-identity `/api/decide` and `/api/result`. The real web launcher requires `--runtime-dir` or `SHOP_VOICE_RUNTIME_DIR`, retains it across launches, and binds loopback. A three-process ephemeral-port test starts a review, restarts to approve once, then restarts again to read its committed result. Reset means explicitly selecting a new directory, never clearing the old one.
 
-**Still required before live-provider enable:** explicit tool-call and wall-time budgets, with failure/recovery tests. A deterministic fixed tool sequence is not a general runaway-execution guard. Historical-receipt reconciliation, guarded asynchronous restore, explicit refused-operation discard, and the visible current-draft summary are now covered by executable interaction regressions and a real-Chromium run. The parent observed the missing-summary browser assertion fail before repair, then pass with visible corrected quantity/product/deadline. Still outstanding: runtime budgets, live-provider UI evidence, microphone interaction, shop trial and submission assets. No new cloud calls, pushes or publication were performed for these repairs.
+**Task 4d execution bounds:** actual SDK hooks now enforce 16 tool attempts, 16 model iterations, three invalid calls and a 60-second cooperative deadline per invocation; sequential tools and disabled SDK retries prevent sibling work/retries from escaping those limits. HTTP preparation and decision workers additionally run under a 60-second supervisor deadline with terminate/kill/reap before returning. Real-process tests cover no late writes, lock release, exact retry and postcommit receipt recovery, including abnormal exit code 1. Direct SDK/operator CLIs remain cooperative-only; browser Stop/disconnect cancellation is not wired to the caller-owned supervisor cancellation API. Independent backend-budget spec and quality reviews passed; this does not approve browser cancellation or live-provider enablement. Historical-receipt reconciliation, guarded asynchronous restore, explicit refused-operation discard, and the visible current-draft summary are now covered by executable interaction regressions and a real-Chromium run. The parent observed the missing-summary browser assertion fail before repair, then pass with visible corrected quantity/product/deadline. Still outstanding: browser in-flight cancellation, live-provider UI evidence, microphone interaction, shop trial and submission assets. No new cloud calls, pushes or publication were performed for these repairs.
 
 ## Historical Task 1 baseline account (not current domain status)
 
