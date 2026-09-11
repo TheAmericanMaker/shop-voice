@@ -319,7 +319,28 @@ def reduce_offline(
     calendar: tuple[CalendarDay, ...] = DEFAULT_CALENDAR,
 ) -> Conversation:
     """Interpret an offline turn and return a new immutable conversation."""
-    interpretation = interpret_offline(text)
+    return reduce_interpretation(state, interpret_offline(text), catalog=catalog, calendar=calendar)
+
+
+def reduce_interpretation(
+    state: Conversation,
+    interpretation: Interpretation,
+    *,
+    catalog: dict[str, CatalogItem] = CATALOG,
+    calendar: tuple[CalendarDay, ...] = DEFAULT_CALENDAR,
+) -> Conversation:
+    """Apply only a validated draft patch, never model-provided execution data."""
+    if (
+        type(interpretation) is not Interpretation
+        or interpretation.action not in ("update", "cancel", "unsupported")
+        or type(interpretation.update) is not DraftUpdate
+        or type(interpretation.issues) is not tuple
+        or any(type(issue) is not str or not issue.strip() for issue in interpretation.issues)
+        or (interpretation.action != "update" and interpretation.update != DraftUpdate())
+        or (interpretation.action != "unsupported" and interpretation.issues)
+        or (interpretation.action == "unsupported" and not interpretation.issues)
+    ):
+        raise ValueError("Invalid interpretation")
     if interpretation.action == "cancel" and state.status == ConversationStatus.CANCELLED:
         return state
     _active(state)

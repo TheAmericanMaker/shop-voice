@@ -2,21 +2,59 @@
 
 A **request-driven offline workflow prototype** for a voice-first small-production-shop assistant, built for the **Build, Ship, Shape: Amazon Developer Hackathon** (Alexa+ simulated-experience track + AWS Builder mini challenge).
 
-The local HTTP route interprets a limited caps/polos grammar, validates the draft against a synthetic shop calendar, and runs confirmed create requests through a real Strands eight-tool loop, SQLite persistence, and a human interrupt. It is explicitly **OFFLINE deterministic interpretation**, not arbitrary natural-language understanding or live-provider UI integration. The separate operator/evidence CLI retains its fixed 90-cap Friday fixture.
+The local HTTP route interprets a limited caps/polos grammar, validates the draft against a synthetic shop calendar, and runs explicit create requests through a real Strands eight-tool loop, SQLite persistence, and a human interrupt. Offline interpretation is the default; an operator can now configure Bedrock for the same route. That integration is tested with SDK doubles, not yet fresh cloud evidence. The separate operator/evidence CLI retains its fixed 90-cap Friday fixture.
 
 ## Status
 
-**Task 4c offline integration checks pass; broader product/release gates remain open.** See [SPIKE_VERDICT.md](SPIKE_VERDICT.md) for current evidence scope and the separate historical spike record.
+**Task 5b provider integration passes offline verification and independent spec/quality review; live product/release gates remain open.** See [SPIKE_VERDICT.md](SPIKE_VERDICT.md) for current evidence scope and the separate historical spike record.
 
 - A feasible create request reserves a labelled **draft intake**, not an accepted job, before approval. Inquiries and incomplete requests can persist conversation metadata but do not write canonical orders, proposals, schedule, procurement or domain audit. Rejecting or cancelling after intake retains that draft; rejection leaves schedule and procurement/inventory unchanged **from the interrupted state**.
 - The browser now sends the displayed proposal's full hash and session identity. Offline checks exercise exact review binding, SQLite decision races, terminal rejection, stale-state refusal, in-process/fresh-process resume, and server reconstruction with the same runtime directory. Browser rendering and live-provider behavior are not established by these tests.
-- The full offline suite passes **311 tests**, including bounded planning/validation, exact approval binding, conversations, distinct HTTP inputs, corrections/cancellation, concurrent preparation/decision boundaries and real-process restart recovery. No failures are hidden with `xfail`. Integration and Stop follow-up spec and quality reviews passed. A separate real-Chromium run passed six recovery scenarios with no page errors; microphone and live-provider validation remain separate.
+- The full offline suite passes **471 tests**, including bounded planning/validation, exact approval binding, conversations, distinct HTTP inputs, corrections/cancellation, concurrent preparation/decision boundaries and real-process restart recovery. No failures are hidden with `xfail`. Renewed independent spec and quality reviews passed. After the worker-result transport repair, separate real-Chromium runs passed six recovery scenarios with no page errors and three Stop scenarios; microphone and live-provider validation remain separate.
 - The corrected synthetic fixture and revision-advancing intake change current proposal hashes. Historical Bedrock reports below were not regenerated and do not validate the repaired planner or approval boundary.
-- Stored [Bedrock approval](evidence/bedrock-approval.json) and [rejection](evidence/bedrock-rejection.json) reports cover separate fixed-scenario CLI runs. They are **not live Bedrock UI evidence**, nor proof of schedule feasibility. The current web route uses the offline deterministic model.
+- Stored [Bedrock approval](evidence/bedrock-approval.json) and [rejection](evidence/bedrock-rejection.json) reports cover separate fixed-scenario CLI runs. They are **not live Bedrock UI evidence**, nor proof of schedule feasibility. The default web route remains offline; configured Bedrock uses the new adapter and requires separate live validation.
 - Speech recognition/synthesis are browser-dependent simulation features. The noise toggle changes guidance only; hold-to-talk and real-shop acoustic reliability are not verified.
 - **Execution limits:** the SDK enforces operator-owned limits of 16 tool attempts, 16 model iterations, three invalid calls and a 60-second cooperative deadline per invocation. HTTP preparation/decision workers additionally have a 60-second supervised deadline: terminate, kill if necessary, and reap before responding. Committed decisions remain authoritative after timeout or abnormal exit, including exit code 1 without an explicit refusal. Direct SDK/operator CLIs remain cooperative-only. Explicit browser Stop is connected to an operation-bound supervisor capability. New conversation and disconnect only detach the view; neither implicitly cancels execution. Live integration and microphone QA remain outstanding.
 
 Publication remains a separate approval gate; this repair task does not authorize a public-repository change or submission. Required Product Feedback is separate from the optional [friction log](FRICTION_LOG.md); neither is complete submission evidence here.
+
+## Configured provider integration (offline verified; live evidence pending)
+
+Provider construction and model-stream exceptions are sanitized at a typed SDK
+boundary. Precommit failures return retryable HTTP 500, not durable 409 refusal;
+resend the exact payload with a fresh execution capability. Genuine stale,
+replay and binding conflicts remain refusals. After a decision commits, its
+exact SQLite receipt remains authoritative and narration warnings are generic.
+Initial binding checks all persisted conversation modes and all session bindings
+(including terminal sessions) before writing `provider.json`; incompatible or
+malformed provenance is rejected without migration or relabelling.
+These are offline HTTP/subprocess SDK-double proofs, not live Bedrock evidence.
+
+The public launcher now binds operator settings in private `provider.json` before
+starting workers. Default is offline; an explicitly configured Bedrock runtime
+uses the model adapter for interpretation and the same provider for preparation
+and decision resume. HTTP bodies cannot select configuration. Restarting with
+conflicting settings fails; missing or malformed worker bindings never fall back.
+An omitted profile uses the normal AWS credential chain.
+
+```bash
+# Only after AWS access is configured and live execution is intended:
+uv run python -m shop_voice.web --runtime-dir "$HOME/.local/state/shop-voice/bedrock" \
+  --provider bedrock --model-id amazon.nova-lite-v1:0 --aws-region us-east-1
+```
+
+The visible label **Live Bedrock interpretation (configured)** identifies the
+selected mode, not proof of a successful model invocation. Draft mode and
+checkpoint provenance match that configuration. Current integration evidence uses
+SDK doubles in real supervised HTTP workers—not live Bedrock. It verifies actual
+request fields, clarification, correction, read-only inquiry, cancellation,
+exact historical retry without another interpretation, approval with trusted
+configuration, and sanitized model failure without offline fallback. Provider
+failures return a retryable server error, not a durable message refusal. Model
+interpretation stays outside SQLite transactions; receipt lookup precedes it and
+full-state CAS is checked again before commit. The bounded supported grammar
+still constrains accepted fields and intent; this is not general natural-language
+understanding. Independent integration spec and quality reviews passed; fresh live evidence remains open.
 
 ## Run the offline conversation demo
 
@@ -67,7 +105,7 @@ existing browser recovery scenarios and does not establish microphone/cloud QA.
 
 - `POST /api/start`: JSON object with nonempty `text`; optional paired `client_id` + `operation_id`; and, for a follow-up, paired `conversation_id` + integer `revision` from the last response. No provider/AWS fields are accepted. Omitted client/operation IDs are generated server-side, so callers needing safe retry **must supply and retain both**.
 - A retry must resend the **identical entire payload** and client/operation IDs, including its original revision. Reusing an operation with different data or sending a new operation against a stale revision returns 409. A new operation without a conversation ID creates a distinct conversation; it never recovers an unrelated fixture.
-- Responses include `conversation_id`, full snapshot `revision`, `draft_revision`, nested `conversation` (draft/status/issues), nullable `preview`, `session_id`, `preparation_id` and `proposal`, plus explicit offline interpretation/intake labels. `revision` is the full conversation CAS token, not the draft revision. A feasible create automatically prepares a proposal; an inquiry does not.
+- Responses include `conversation_id`, full snapshot `revision`, `draft_revision`, nested `conversation` (draft/status/issues), nullable `preview`, `session_id`, `preparation_id` and `proposal`, plus explicit configured-provider interpretation/intake labels. `revision` is the full conversation CAS token, not the draft revision. A feasible create automatically prepares a proposal; an inquiry does not.
 - `GET /api/conversation?conversation_id=...` restores the current snapshot and reconciles any committed decision mirror. This read does not restart interrupted preparation; resend its original `POST /api/start` payload for that.
 - Shape/type errors return 400; domain/stale/operation conflicts return 409; unexpected preparation failures return 500. Failed attempts may retain draft intake; no matching live proposal association means the store refuses execution.
 
@@ -132,7 +170,7 @@ uv run python -m pytest tests/test_approval_contract.py tests/test_restart_recov
 # Request interpretation, HTTP, retry and preparation integration (offline)
 uv run python -m pytest tests/test_web_contract.py tests/test_conversation_http.py tests/test_conversation_workflow.py -v
 
-# Full suite: 311 passed
+# Full suite: 471 passed
 uv run python -m pytest -q -o addopts='' --tb=short
 uv run ruff check .
 uv run ruff format --check .

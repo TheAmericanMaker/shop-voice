@@ -25,6 +25,8 @@ from shop_voice.conversation_service import (
 )
 from shop_voice.domain import CATALOG, initial_state
 from shop_voice.planning import validate_extraction
+from shop_voice.provider import ProviderConfig
+from shop_voice.runtime_provider import load_runtime_provider, runtime_interpreter, workflow_config
 from shop_voice.sessions import CONFIG_KEYS, runtime_lock
 from shop_voice.store import ShopStore, _decode_state, _encode_state
 
@@ -42,7 +44,23 @@ class ConversationWorkflow:
                 if not (runtime_dir / "shop.db").exists():
                     ShopStore(runtime_dir / "shop.db").initialize(initial_state())
         self.store = ShopStore(runtime_dir / "shop.db")
-        self.coordinator = ConversationService(self.store)
+        self.config = (
+            load_runtime_provider(runtime_dir)
+            if (runtime_dir / "provider.json").exists()
+            else ProviderConfig()
+        )
+        self.interpretation = (
+            "Live Bedrock interpretation (configured)"
+            if self.config.mode == "bedrock"
+            else INTERPRETATION
+        )
+        self.coordinator = ConversationService(
+            self.store,
+            interpreter=runtime_interpreter(runtime_dir)
+            if (runtime_dir / "provider.json").exists()
+            else None,
+            mode=self.config.mode,
+        )
 
     def _reserve(self, request_id, *, expected_revision, draft_revision, client_id, operation_id):
         def reserve(connection, previous):
@@ -98,7 +116,7 @@ class ConversationWorkflow:
                         "draft_revision": draft_revision,
                         "request_id": request_id,
                         "semantics": "draft intake; not an accepted job",
-                        "interpretation": INTERPRETATION,
+                        "interpretation": self.interpretation,
                         "domain_digest_after": hashlib.sha256(payload.encode()).hexdigest(),
                     },
                 )
@@ -188,14 +206,12 @@ class ConversationWorkflow:
                     cp = workflow._run_workflow(
                         self.runtime_dir,
                         session_id=uuid.uuid4().hex,
-                        provider=workflow.WORKFLOW_PROVIDER,
-                        model_id=workflow.WORKFLOW_MODEL_ID,
-                        aws_profile=None,
-                        aws_region=None,
+                        **workflow_config(self.config),
                         extraction=extraction,
                         preparation_id=preparation_id,
                         source={
-                            "interpretation": INTERPRETATION,
+                            "interpretation": self.interpretation,
+                            "provider": self.config.public_metadata(),
                             "messages": messages,
                             "draft": asdict(reserved.conversation.draft),
                             "draft_revision": draft_revision,

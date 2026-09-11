@@ -257,7 +257,7 @@ def test_sdk_failure_after_commit_keeps_terminal_decision(tmp_path, monkeypatch,
     assert result["status"] == ("applied" if decision == "approve" else "rejected")
     assert result["decision"] == decision
     assert result["commit_revision"] == before.revision + int(decision == "approve")
-    assert "injected SDK failure" in result["narration_warning"]
+    assert result["narration_warning"] == "Decision committed; SDK narration failed"
     approved = decision == "approve"
     assert store.load_state().revision == before.revision + int(approved)
     if not approved:
@@ -279,6 +279,11 @@ def test_sdk_failure_after_commit_keeps_terminal_decision(tmp_path, monkeypatch,
 
 @contextmanager
 def server_at(path):
+    from shop_voice.provider import ProviderConfig
+    from shop_voice.runtime_provider import bind_runtime_provider
+
+    if not (path / "provider.json").exists():
+        bind_runtime_provider(path, ProviderConfig())
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.runtime_dir = str(path)
     thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})

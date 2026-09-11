@@ -22,6 +22,10 @@ def running_shop(runtime_dir):
     runtime_dir.mkdir()
     store = ShopStore(runtime_dir / "shop.db")
     store.initialize(initial_state())
+    from shop_voice.provider import ProviderConfig
+    from shop_voice.runtime_provider import bind_runtime_provider
+
+    bind_runtime_provider(runtime_dir, ProviderConfig())
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.runtime_dir = str(runtime_dir)  # type: ignore[attr-defined]
     thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})

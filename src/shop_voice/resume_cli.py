@@ -6,9 +6,11 @@ import argparse
 import json
 from pathlib import Path
 
+from shop_voice.supervision import publish_result
 from shop_voice.workflow import (
     WORKFLOW_MODEL_ID,
     WORKFLOW_PROVIDER,
+    WorkflowProviderError,
     resume_workflow,
     workflow_result,
 )
@@ -42,9 +44,15 @@ def main() -> None:
                 aws_profile=args.aws_profile,
                 aws_region=args.aws_region,
             )
+    except WorkflowProviderError as error:
+        publish_result(error=str(error))
+        print(str(error))
+        raise SystemExit(2) from error
     except Exception as error:  # noqa: BLE001 — the CLI reports the refusal
+        publish_result(error=str(error))
         print(f"RESUME_REFUSED: {error}")
         raise SystemExit(1)
+    publish_result(result)
     print(f"\nRESULT_JSON={json.dumps(result, sort_keys=True)}")
 
 

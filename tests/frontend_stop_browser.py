@@ -18,6 +18,10 @@ def serve(runtime):
     from http.server import ThreadingHTTPServer
 
     from shop_voice import web
+    from shop_voice.provider import ProviderConfig
+    from shop_voice.runtime_provider import bind_runtime_provider
+
+    bind_runtime_provider(runtime, ProviderConfig())
 
     actual = web.supervise
 

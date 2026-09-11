@@ -19,7 +19,8 @@ reservation; reconcile the same conversation before deliberately changing it.
 Decisions recover via /api/result with the original session_id/proposal_hash.
 Disconnecting or opening another view does not signal cancellation: the owned
 worker remains subject to its execution deadline. New conversation only detaches
-the view; it never implicitly stops a worker. This remains an offline simulation.
+the view; it never implicitly stops a worker. Offline is the default provider;
+Bedrock requires explicit trusted operator configuration.
 """
 
 from __future__ import annotations
@@ -38,8 +39,14 @@ from urllib.parse import parse_qs, urlsplit
 
 from shop_voice.conversation import ConversationStatus, Intent
 from shop_voice.conversation_workflow import INTERPRETATION, ConversationWorkflow
+from shop_voice.provider import ProviderConfig
+from shop_voice.runtime_provider import (
+    bind_runtime_provider,
+    load_runtime_provider,
+    workflow_config,
+)
 from shop_voice.sessions import validate_review_hash, validate_session_id
-from shop_voice.supervision import ExecutionStopped, supervise
+from shop_voice.supervision import ExecutionStopped, supervise, worker_result
 from shop_voice.workflow import workflow_result
 
 INDEX_HTML = """<!doctype html>
@@ -568,7 +575,9 @@ class Handler(BaseHTTPRequestHandler):
                 params = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
                 if set(params) != {"conversation_id"} or len(params["conversation_id"]) != 1:
                     raise ValueError("Conversation read requires only conversation_id")
-                app = ConversationWorkflow(Path(self.server.runtime_dir))  # type: ignore[attr-defined]
+                runtime = Path(self.server.runtime_dir)  # type: ignore[attr-defined]
+                load_runtime_provider(runtime)
+                app = ConversationWorkflow(runtime)
                 self._json(_conversation_view(app, app.get(params["conversation_id"][0])))
             except ValueError as error:
                 self._json({"error": str(error)}, 409)
@@ -592,7 +601,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": str(error)}, 409)
             return
         if self.path in ("/", "/index.html"):
-            body = INDEX_HTML.encode()
+            config = load_runtime_provider(Path(self.server.runtime_dir))
+            label = (
+                "Live Bedrock interpretation (configured)"
+                if config.mode == "bedrock"
+                else INTERPRETATION
+            )
+            body = INDEX_HTML.replace(
+                "Offline deterministic interpretation — limited", label + " — limited"
+            ).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -687,11 +704,13 @@ class Handler(BaseHTTPRequestHandler):
                     {"cancel": self.operation["cancel"]} if getattr(self, "operation", None) else {}
                 ),
             )
-            if completed.returncode != 0:
-                error = completed.stdout.strip() or completed.stderr.strip()
-                self._json({"error": error}, 409 if completed.returncode == 2 else 500)
+            envelope = worker_result(completed)
+            if envelope["error"] is not None:
+                self._json({"error": envelope["error"]}, 409 if completed.returncode == 2 else 500)
                 return
-            self._json(_worker_result(completed.stdout))
+            if completed.returncode != 0:
+                raise ExecutionStopped("Preparation worker interrupted")
+            self._json(_worker_result(envelope["result"]))
         except ValueError as error:
             self._json({"error": str(error)}, 409)
         except Exception as error:  # noqa: BLE001 — retry original payload, never invent a review
@@ -716,6 +735,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "decision must be approve or reject"}, 400)
             return
         try:
+            # Never reinterpret a lost/malformed replay response as a new success.
+            try:
+                workflow_result(runtime_dir, session_id=session_id, proposal_hash=proposal_hash)
+            except ValueError:
+                pass
+            else:
+                self._json({"error": "Session already decided; read the durable result"}, 409)
+                return
             # Exercise the same explicit contract in a fresh interpreter.
             try:
                 completed = supervise(
@@ -729,6 +756,7 @@ class Handler(BaseHTTPRequestHandler):
                         session_id,
                         "--proposal-hash",
                         proposal_hash,
+                        *_resume_provider_args(runtime_dir),
                     ],
                     timeout=getattr(self.server, "execution_timeout", 60.0),
                     **(
@@ -737,13 +765,39 @@ class Handler(BaseHTTPRequestHandler):
                         else {}
                     ),
                 )
-                refused = completed.returncode == 1 and any(
-                    line.startswith("RESUME_REFUSED: ") for line in completed.stdout.splitlines()
-                )
-                if completed.returncode != 0 and not refused:
+                envelope = worker_result(completed)
+                if envelope["error"] is not None:
+                    self._json(
+                        {"error": envelope["error"]}, 500 if completed.returncode == 2 else 409
+                    )
+                    return
+                if completed.returncode != 0:
                     raise ExecutionStopped(f"Execution worker exited {completed.returncode}")
-                if completed.returncode == 0 and "RESULT_JSON=" not in completed.stdout:
-                    raise ExecutionStopped("Execution worker exited without result")
+                receipt = workflow_result(
+                    runtime_dir, session_id=session_id, proposal_hash=proposal_hash
+                )
+                reported = envelope["result"]
+                if receipt["decision"] != decision or any(
+                    json.dumps(reported.get(key), sort_keys=True)
+                    != json.dumps(value, sort_keys=True)
+                    for key, value in receipt.items()
+                ):
+                    raise ExecutionStopped("Worker result differs from durable decision")
+                # Domain fields always come from SQLite, metadata only from trusted code.
+                result = {
+                    **receipt,
+                    **{
+                        key: reported[key]
+                        for key in (
+                            "stop_reason",
+                            "narration_warning",
+                            "final_state_revision",
+                            "plan_applied_count",
+                            "resume_process_id",
+                        )
+                        if key in reported
+                    },
+                }
             except ExecutionStopped as error:
                 result = workflow_result(
                     runtime_dir, session_id=session_id, proposal_hash=proposal_hash
@@ -751,21 +805,6 @@ class Handler(BaseHTTPRequestHandler):
                 if result["decision"] != decision:
                     raise ValueError("A different decision is already committed") from error
                 result["narration_warning"] = f"Decision committed; narration interrupted: {error}"
-                from subprocess import CompletedProcess
-
-                completed = CompletedProcess([], 0, "RESULT_JSON=" + json.dumps(result), "")
-            if completed.returncode != 0:
-                self._json({"error": completed.stdout.strip()}, 409)
-                return
-            result = None
-            for line in completed.stdout.splitlines():
-                marker = "RESULT_JSON="
-                if marker in line:
-                    result = json.loads(line[line.index(marker) + len(marker) :])
-                    break
-            if result is None:
-                self._json({"error": "resume produced no result"}, 500)
-                return
             store = _load_store(runtime_dir)
             audit = [
                 {
@@ -799,7 +838,17 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": str(error)}, 500)
 
 
+def _resume_provider_args(runtime_dir):
+    config = workflow_config(load_runtime_provider(runtime_dir))
+    args = []
+    for key, value in config.items():
+        if value is not None:
+            args.extend(["--" + key.replace("_", "-"), value])
+    return args
+
+
 def _start_operation(runtime_dir, payload):
+    load_runtime_provider(runtime_dir)
     app = ConversationWorkflow(runtime_dir)
     client = "http:" + payload.get("client_id", uuid.uuid4().hex)
     operation = payload.get("operation_id", uuid.uuid4().hex)
@@ -833,12 +882,27 @@ def _start_operation(runtime_dir, payload):
     return _conversation_view(app, snapshot)
 
 
-def _worker_result(stdout):
-    for line in stdout.splitlines():
-        marker = "RESULT_JSON="
-        if marker in line:
-            return json.loads(line.split(marker, 1)[1])
-    raise RuntimeError("Worker produced no result")
+def _worker_result(result):
+    """Validate the preparation view from the private channel, not model text."""
+    if (
+        not isinstance(result, dict)
+        or not isinstance(result.get("conversation"), dict)
+        or not isinstance(result.get("conversation_id"), str)
+        or type(result.get("revision")) is not int
+        or not isinstance(result.get("provider"), dict)
+        or "proposal" not in result
+    ):
+        raise ExecutionStopped("Invalid preparation result")
+    proposal = result["proposal"]
+    if proposal is not None:
+        if not isinstance(proposal, dict):
+            raise ExecutionStopped("Invalid preparation proposal")
+        try:
+            validate_session_id(result.get("session_id"))
+            validate_review_hash(proposal.get("proposal_hash"))
+        except ValueError as error:
+            raise ExecutionStopped("Invalid preparation review identity") from error
+    return result
 
 
 def _conversation_view(app, snapshot):
@@ -855,7 +919,8 @@ def _conversation_view(app, snapshot):
         "proposal": proposal,
         "conversation_id": snapshot.conversation.request_id,
         "draft_revision": snapshot.conversation.revision,
-        "interpretation": INTERPRETATION,
+        "interpretation": app.interpretation,
+        "provider": app.config.public_metadata(),
         "order_semantics": "draft intake; accepted job only after applied approval",
     }
 
@@ -874,11 +939,24 @@ def main() -> None:
         default=os.environ.get("SHOP_VOICE_RUNTIME_DIR"),
         help="Persistent local runtime (or set SHOP_VOICE_RUNTIME_DIR); use a new directory to reset",
     )
+    parser.add_argument("--provider", choices=("offline", "bedrock"), default="offline")
+    parser.add_argument("--model-id")
+    parser.add_argument("--aws-region")
+    parser.add_argument("--aws-profile")
     args = parser.parse_args()
     if args.runtime_dir is None:
         parser.error("--runtime-dir or SHOP_VOICE_RUNTIME_DIR is required; no implicit reset")
     runtime_dir = args.runtime_dir.expanduser().resolve()
     runtime_dir.mkdir(parents=True, exist_ok=True)
+    bind_runtime_provider(
+        runtime_dir,
+        ProviderConfig(
+            mode=args.provider,
+            model_id=args.model_id,
+            aws_region=args.aws_region,
+            aws_profile=args.aws_profile,
+        ),
+    )
     port = int(os.environ.get("SHOP_VOICE_PORT", "8765"))
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.runtime_dir = str(runtime_dir)  # type: ignore[attr-defined]

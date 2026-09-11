@@ -1,4 +1,4 @@
-"""Durable OFFLINE drafts and read-only feasibility, independent of HTTP/SDK.
+"""Durable drafts and read-only feasibility, independent of HTTP/SDK.
 
 Public handoff: create(client_id, operation_id) -> ConversationSnapshot;
 get(request_id); send(request_id, text, expected_revision, client_id, operation_id).
@@ -32,11 +32,12 @@ from shop_voice.conversation import (
     Intent,
     ProposalReference,
     RequestDraft,
+    interpret_offline,
     new_conversation,
     record_decision,
     record_infeasible,
     record_proposal,
-    reduce_offline,
+    reduce_interpretation,
     validated_extraction,
 )
 from shop_voice.domain import CATALOG, Order, ProcurementAction, ScheduleChange
@@ -96,8 +97,15 @@ def _decode(payload: str) -> ConversationSnapshot:
 
 
 class ConversationService:
-    def __init__(self, store: ShopStore) -> None:
+    def __init__(
+        self, store: ShopStore, *, interpreter: Callable | None = None, mode: str = "offline"
+    ) -> None:
         self.store = store
+        # Trusted in-process dependency, never populated from a request payload.
+        self.interpreter = interpreter
+        if mode not in {"offline", "bedrock"}:
+            raise ValueError("Invalid interpretation mode")
+        self.mode = mode
         with self._connection() as connection:
             connection.executescript("""
                 CREATE TABLE IF NOT EXISTS conversations (
@@ -191,7 +199,10 @@ class ConversationService:
             operation_id=operation_id,
             payload={"action": "create", "priority": priority, "initial_text": initial_text},
             action=lambda connection: ConversationSnapshot(
-                new_conversation(request_id="request-" + uuid.uuid4().hex, priority=priority)
+                replace(
+                    new_conversation(request_id="request-" + uuid.uuid4().hex, priority=priority),
+                    mode=self.mode,
+                )
             ),
         )
 
@@ -230,6 +241,40 @@ class ConversationService:
         if not isinstance(text, str) or not text.strip():
             raise ValueError("Text must be a nonempty string")
 
+        payload = {
+            "action": "send",
+            "text": text,
+            "request_id": request_id,
+            "expected_revision": expected_revision,
+        }
+        for value in (client_id, operation_id):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("Client and operation IDs must be nonempty strings")
+        # Read historical receipts before any model construction/credential discovery.
+        # The read snapshot ends BEFORE interpretation; _change repeats receipt/CAS
+        # checks under its write transaction after the model returns.
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            receipt = connection.execute(
+                "SELECT payload, response FROM conversation_operations "
+                "WHERE client_id=? AND operation_id=?",
+                (client_id, operation_id),
+            ).fetchone()
+            if receipt is not None:
+                if receipt[0] != _json(payload):
+                    raise OperationConflict("Operation ID is already bound to a different payload")
+                return _decode(receipt[1])
+            current = self._get(connection, request_id)
+            self._revision(current, expected_revision)
+            calendar = _decode_state(
+                connection.execute("SELECT payload FROM shop_state WHERE singleton=1").fetchone()[0]
+            ).calendar
+        interpretation = (
+            self.interpreter(current.conversation, text, calendar=calendar)
+            if self.interpreter is not None
+            else interpret_offline(text)
+        )
+
         def transform(
             connection: sqlite3.Connection, previous: ConversationSnapshot
         ) -> ConversationSnapshot:
@@ -248,7 +293,9 @@ class ConversationService:
                     0
                 ]
             )
-            conversation = reduce_offline(previous.conversation, text, calendar=shop.calendar)
+            conversation = reduce_interpretation(
+                previous.conversation, interpretation, calendar=shop.calendar
+            )
             if previous.session_id and conversation.proposal != previous.conversation.proposal:
                 row = connection.execute(
                     "SELECT status FROM workflow_sessions WHERE session_id = ?",

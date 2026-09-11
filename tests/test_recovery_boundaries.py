@@ -46,7 +46,7 @@ resume_cli.main()
     assert status == 200, body
     assert body["status"] == ("applied" if decision == "approve" else "rejected")
     assert body["decision"] == decision
-    assert "injected narration failure" in body["narration_warning"]
+    assert body["narration_warning"] == "Decision committed; SDK narration failed"
 
 
 @pytest.mark.parametrize("payload", [[], None, "checkpoint", 3])

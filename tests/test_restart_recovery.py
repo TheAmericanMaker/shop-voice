@@ -106,7 +106,7 @@ workflow.resume_workflow(Path(sys.argv[1]), sys.argv[2],
 
 
 @contextmanager
-def launcher(runtime, *, use_env=False, crash_after_registration=False):
+def launcher(runtime, *, use_env=False, crash_after_registration=False, extra_args=()):
     env = {**os.environ, "SHOP_VOICE_PORT": "0", "PYTHONUNBUFFERED": "1"}
     args = [sys.executable, "-m", "shop_voice.web"]
     if crash_after_registration:
@@ -140,6 +140,7 @@ web.main()
     else:
         env.pop("SHOP_VOICE_RUNTIME_DIR", None)
         args += ["--runtime-dir", str(runtime)]
+    args += list(extra_args)
     process = subprocess.Popen(
         args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env
     )

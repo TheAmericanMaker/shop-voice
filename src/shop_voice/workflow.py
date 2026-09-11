@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import boto3
+from botocore.config import Config
 from strands import Agent, tool
 from strands.hooks import BeforeToolCallEvent, HookProvider, HookRegistry
 from strands.models import BedrockModel, Model
@@ -34,7 +35,7 @@ from shop_voice.domain import (
 )
 from shop_voice.execution_budget import (
     ExecutionBudget,
-    ExecutionBudgetExceeded,  # noqa: F401 — public workflow failure type
+    ExecutionBudgetExceeded,
     ExecutionBudgetHook,
     invoke_bounded,
 )
@@ -74,6 +75,43 @@ Call these tools exactly once and in this order:
 Do not ask for approval in prose; the apply tool has a human interrupt.
 If the tool is rejected, do not retry it. Report the rejection and stop.
 """
+
+
+class WorkflowProviderError(RuntimeError):
+    """Retryable provider failure with no operator or SDK diagnostics."""
+
+
+class _ProviderModel(Model):
+    """Sanitize only model I/O, never domain tools, hooks or validation."""
+
+    def __init__(self, model):
+        self.model = model
+
+    def get_config(self):
+        try:
+            return self.model.get_config()
+        except Exception:  # noqa: BLE001 — SDK-only diagnostic boundary
+            raise WorkflowProviderError("Workflow model configuration failed") from None
+
+    def update_config(self, **kwargs):
+        try:
+            return self.model.update_config(**kwargs)
+        except Exception:  # noqa: BLE001 — SDK-only diagnostic boundary
+            raise WorkflowProviderError("Workflow model configuration failed") from None
+
+    async def stream(self, *args, **kwargs):
+        try:
+            async for event in self.model.stream(*args, **kwargs):
+                yield event
+        except Exception:  # noqa: BLE001 — SDK-only diagnostic boundary
+            raise WorkflowProviderError("Workflow model execution failed") from None
+
+    async def structured_output(self, *args, **kwargs):
+        try:
+            async for event in self.model.structured_output(*args, **kwargs):
+                yield event
+        except Exception:  # noqa: BLE001 — SDK-only diagnostic boundary
+            raise WorkflowProviderError("Workflow model execution failed") from None
 
 
 class ApprovalRequired(RuntimeError):
@@ -517,13 +555,25 @@ def _configured_model(
             extraction if extraction is not None else rush_order_extraction()
         )
     if provider == BEDROCK_WORKFLOW_PROVIDER:
-        if not aws_profile:
-            raise ValueError("Bedrock requires an explicit AWS profile")
+        # Local import avoids the interpretation module's workflow constants cycle.
+        from shop_voice.provider import ProviderConfig
+
         if not aws_region:
             raise ValueError("Bedrock requires an explicit AWS region")
-        session = boto3.Session(profile_name=aws_profile, region_name=aws_region)
+        ProviderConfig(
+            mode="bedrock", model_id=model_id, aws_region=aws_region, aws_profile=aws_profile
+        )
+        session_args = {"region_name": aws_region}
+        if aws_profile is not None:
+            session_args["profile_name"] = aws_profile
+        session = boto3.Session(**session_args)
         return BedrockModel(
             boto_session=session,
+            boto_client_config=Config(
+                connect_timeout=5,
+                read_timeout=30,
+                retries={"mode": "standard", "total_max_attempts": 1},
+            ),
             model_id=model_id,
             max_tokens=4096,
             temperature=0,
@@ -544,13 +594,20 @@ def _build_agent(
     target_order_id: str,
     scenario: str,
 ) -> Agent:
-    model = _configured_model(
-        provider=provider,
-        model_id=model_id,
-        aws_profile=aws_profile,
-        aws_region=aws_region,
-        extraction=service.extraction,
-    )
+    try:
+        model = _configured_model(
+            provider=provider,
+            model_id=model_id,
+            aws_profile=aws_profile,
+            aws_region=aws_region,
+            extraction=service.extraction,
+        )
+    except Exception:
+        if provider != BEDROCK_WORKFLOW_PROVIDER:
+            raise
+        raise WorkflowProviderError("Workflow model initialization failed") from None
+    if provider == BEDROCK_WORKFLOW_PROVIDER:
+        model = _ProviderModel(model)
     session_manager = FileSessionManager(
         validate_session_id(service.session_id), storage_dir=str(runtime_dir)
     )
@@ -885,8 +942,10 @@ def resume_workflow(
                 ],
             )
             stop_reason = result.stop_reason
-        except Exception as error:  # noqa: BLE001 — domain outcome already committed
-            warning = f"Decision committed; SDK narration failed: {error}"
+        except ExecutionBudgetExceeded:
+            warning = "Decision committed; SDK narration budget/deadline exhausted"
+        except Exception:  # noqa: BLE001 — domain outcome already committed
+            warning = "Decision committed; SDK narration failed"
 
         state = store.load_state()
         applied = [event for event in store.audit_events() if event.event_type == "plan_applied"]
