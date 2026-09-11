@@ -2,9 +2,11 @@
 
 A **request-driven offline workflow prototype** for a voice-first small-production-shop assistant, built for the **Build, Ship, Shape: Amazon Developer Hackathon** (Alexa+ simulated-experience track + AWS Builder mini challenge).
 
-The local HTTP route interprets a limited caps/polos grammar, validates the draft against a synthetic shop calendar, and runs explicit create requests through a real Strands eight-tool loop, SQLite persistence, and a human interrupt. Offline interpretation is the default; an operator can now configure Bedrock for the same route. That integration is tested with SDK doubles, not yet fresh cloud evidence. The separate operator/evidence CLI retains its fixed 90-cap Friday fixture.
+The local HTTP route interprets a limited caps/polos grammar, validates the draft against a synthetic shop calendar, and runs explicit create requests through a real Strands eight-tool loop, SQLite persistence, and a human interrupt. Offline interpretation is the default; an operator can now configure Bedrock for the same route. That integration has SDK-double coverage and an initial bounded live Bedrock browser/HTTP run; see the scope and limitations below. The separate operator/evidence CLI retains its fixed 90-cap Friday fixture.
 
 ## Status
+
+> **Latest live checkpoint:** [Bounded Bedrock browser/HTTP observations](evidence/live-http-2026-09-11.json) now cover a read-only polos inquiry, create/correction, reject, exact-plan approval, duplicate refusal, restart receipt recovery, and a polos infeasibility refusal. The initial prompt failed on Markdown-fenced JSON; a prompt-only adjustment succeeded without relaxing parsing. Caps clarification quality, reliability across repeated runs, microphone/noisy-shop performance, and live in-flight Stop remain open. Independent spec and quality reviews approved this narrow prompt/evidence change; the full offline suite passes 472 tests. This is not full product acceptance. Earlier Task5b-only descriptions below retain their offline evidence scope.
 
 **Task 5b provider integration passes offline verification and independent spec/quality review; live product/release gates remain open.** See [SPIKE_VERDICT.md](SPIKE_VERDICT.md) for current evidence scope and the separate historical spike record.
 

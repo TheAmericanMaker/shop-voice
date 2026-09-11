@@ -54,6 +54,8 @@ update may contain only intent (inquiry|create), product_code (string), quantity
 issues may contain only ambiguous_intent, needs_clarification, unsupported_request.
 For update issues must be empty. For cancel/unsupported update must be empty;
 unsupported requires at least one issue; cancel requires no issues.
+
+CRITICAL OUTPUT FORMAT: Your first output character must be { and your last must be }. Output raw JSON only. Do not use triple backticks, code fences, or a json language label.
 """
 
 

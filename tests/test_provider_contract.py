@@ -53,6 +53,22 @@ def run(model, text, state=None):
     )
 
 
+def test_raw_json_format_instruction_reaches_sdk_without_relaxing_parser():
+    model = TextModel(
+        wire(intent="inquiry", product_code="POLO-EMB", quantity=12, requested_day="Tuesday")
+    )
+    run(model, "Can we do 12 polos by Tuesday")
+    prompt = model.calls[0][2]
+    assert (
+        "Your first output character must be { and your last must be }. "
+        "Output raw JSON only. Do not use triple backticks, code fences, or a json language label."
+    ) in prompt
+    fenced = TextModel("```json\n" + model.output + "\n```")
+    with pytest.raises(provider.InterpretationError, match="Invalid model interpretation"):
+        run(fenced, "Can we do 12 polos by Tuesday")
+    assert len(fenced.calls) == 1 and fenced.closed
+
+
 def test_provider_is_immutable_and_offline_by_default():
     config = provider.ProviderConfig()
     assert config.mode == "offline"

@@ -4,9 +4,13 @@
 > Scope correction: Task 1 at baseline `efc5f8c`
 > Contest: Build, Ship, Shape: Amazon Developer Hackathon (Alexa+ simulated track + AWS Builder mini challenge)
 
-## Current repair status — provider integration, live evidence pending
+## Latest live checkpoint
 
-Latest repair verification: **471 offline tests passed**. Failing-first regressions
+> **Latest live checkpoint:** [Bounded Bedrock browser/HTTP observations](evidence/live-http-2026-09-11.json) now cover a read-only polos inquiry, create/correction, reject, exact-plan approval, duplicate refusal, restart receipt recovery, and a polos infeasibility refusal. The initial prompt failed on Markdown-fenced JSON; a prompt-only adjustment succeeded without relaxing parsing. Caps clarification quality, reliability across repeated runs, microphone/noisy-shop performance, and live in-flight Stop remain open. Independent spec and quality reviews approved this narrow prompt/evidence change; the full offline suite passes 472 tests. This is not full product acceptance. Earlier Task5b-only descriptions below retain their offline evidence scope.
+
+## Reviewed Task5b checkpoint — offline provider integration
+
+Historical Task5b verification: **471 offline tests passed**. Failing-first regressions
 reproduced provider diagnostic leaks, mistaken HTTP 409 classification and unsafe
 initial binding of legacy offline conversations/terminal sessions. The repaired
 SDK-only boundary returns sanitized retryable failures, preserves genuine domain
@@ -18,13 +22,13 @@ Renewed independent spec and quality reviews passed. No live-cloud evidence is c
 
 Task 5b now connects trusted runtime configuration through the public launcher, supervised interpretation/preparation and decision resume. SDK doubles exercised the same HTTP paths; no new cloud calls were made. Normal AWS-chain configuration, restart mismatch refusal, provenance, input-dependent drafts, retry call counts and model-failure non-fallback checks pass. Parent independently ran all 471 tests and reran six Chromium recovery cases and three Chromium Stop cases after the worker-result transport repair. Renewed independent spec and quality reviews approved this integration within the trusted-local, single-operator scope.
 
-The full offline suite now passes **471 tests**, with Ruff check/format and `git diff --check` passing. The former HTTP-input failures are resolved by request-driven integration, not by returning the fixture for every request. This is still a limited **OFFLINE deterministic interpretation** prototype: caps/polos, explicit integer quantities, and the synthetic September 7–11, 2026 calendar. Renewed independent spec and quality reviews passed. Six real-Chromium recovery scenarios passed with no page errors, alongside three Stop scenarios, after the provider/worker repairs. Live-provider and microphone validation remain separate gates. No new live Bedrock runs were performed; historical cloud reports are unchanged.
+At the Task5b checkpoint, the full offline suite passed **471 tests**, with Ruff check/format and `git diff --check` passing. The former HTTP-input failures are resolved by request-driven integration, not by returning the fixture for every request. This is still a limited **OFFLINE deterministic interpretation** prototype: caps/polos, explicit integer quantities, and the synthetic September 7–11, 2026 calendar. Renewed independent spec and quality reviews passed. Six real-Chromium recovery scenarios passed with no page errors, alongside three Stop scenarios, after the provider/worker repairs. Live-provider and microphone validation remain separate gates. No new live Bedrock runs were performed; historical cloud reports are unchanged.
 
 The repaired planner allocates complete work into compatible free capacity on/before the deadline or refuses infeasible requests. Explicit whole-booking moves remove their source and conserve work. Procurement creates pending tasks rather than received stock; allocations remain conditional on materials. Operator drafts follow the actual allocation. The synthetic JERSEY fixture is now consistent (30 polos, six hours), changing the current proposal hash; historical cloud reports are not current validation.
 
 ```bash
 uv run python -m pytest -q -o addopts='' --tb=short
-# 471 passed
+# Task5b historical result: 471 passed
 uv run ruff check .
 uv run ruff format --check .
 git diff --check

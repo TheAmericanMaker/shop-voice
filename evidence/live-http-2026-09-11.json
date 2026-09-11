@@ -1,0 +1,127 @@
+{
+  "scope": "Bounded live Bedrock browser/HTTP acceptance, synthetic shop data only",
+  "base_commit": "366de2b8a823a6b85be553d74932ca18a6aec296",
+  "uncommitted_change": "Raw-JSON output instruction added to provider system prompt; parser and authority boundaries unchanged",
+  "provider_source_sha256": "2c8f1cc5b0fe9f7727f4da8b4860fd386f9670c834d6f61e17a19746b42dd9a6",
+  "provider": "bedrock",
+  "model_id": "amazon.nova-lite-v1:0",
+  "region": "us-east-1",
+  "started_at": "2026-09-11T23:19:47.151690+00:00",
+  "finished_at": "2026-09-11T23:21:54.685477+00:00",
+  "transport": "real Chromium -> loopback HTTP -> supervised worker -> AWS Bedrock",
+  "sdk_doubles": false,
+  "page_errors": [],
+  "observations": [
+    {
+      "case": "inquiry",
+      "http_status": 200,
+      "elapsed_seconds": 1.31,
+      "conversation_status": "ready_to_plan",
+      "configured_mode": "bedrock",
+      "read_only_verified": true
+    },
+    {
+      "case": "clarification",
+      "http_status": 200,
+      "elapsed_seconds": 1.17,
+      "conversation_status": "needs_clarification",
+      "configured_mode": "bedrock"
+    },
+    {
+      "case": "cancel",
+      "http_status": 200,
+      "elapsed_seconds": 1.07,
+      "conversation_status": "cancelled",
+      "configured_mode": "bedrock"
+    },
+    {
+      "case": "impossible",
+      "http_status": 200,
+      "elapsed_seconds": 1.26,
+      "conversation_status": "needs_clarification",
+      "configured_mode": "bedrock"
+    },
+    {
+      "case": "create",
+      "http_status": 200,
+      "elapsed_seconds": 7.69,
+      "conversation_status": "awaiting_approval",
+      "configured_mode": "bedrock"
+    },
+    {
+      "case": "correction",
+      "http_status": 200,
+      "elapsed_seconds": 7.83,
+      "conversation_status": "awaiting_approval",
+      "configured_mode": "bedrock"
+    },
+    {
+      "case": "stale-approval-refused",
+      "http_status": 409,
+      "passed": true
+    },
+    {
+      "case": "reject",
+      "http_status": 200,
+      "passed": true,
+      "canonical_state_unchanged": true
+    },
+    {
+      "case": "create-for-approval",
+      "http_status": 200,
+      "elapsed_seconds": 7.69,
+      "conversation_status": "awaiting_approval",
+      "configured_mode": "bedrock"
+    },
+    {
+      "case": "approve",
+      "http_status": 200,
+      "passed": true,
+      "revision_advanced_once": true,
+      "inventory_not_artificially_received": true
+    },
+    {
+      "case": "duplicate-approval-refused",
+      "http_status": 409,
+      "passed": true
+    },
+    {
+      "case": "restart-exact-receipt",
+      "http_status": 200,
+      "passed": true
+    },
+    {
+      "case": "impossible-polos",
+      "http_status": 200,
+      "elapsed_seconds": 1.35,
+      "conversation_status": "infeasible",
+      "configured_mode": "bedrock",
+      "feasibility_refusal_verified": true,
+      "no_canonical_mutation": true
+    },
+    {
+      "case": "exact-message-replay",
+      "passed": true,
+      "same_historical_response": true,
+      "canonical_state_unchanged": true
+    }
+  ],
+  "observation_count": 14,
+  "earlier_failure": "Original prompt returned fenced JSON and HTTP 500. A line-wrapped stronger instruction also failed. Exact unwrapped instruction used in this run succeeded; this does not prove universal formatting reliability.",
+  "limitations": [
+    "The caps impossible-request example requested intent clarification rather than reaching feasibility; the polos example reached a read-only infeasibility refusal.",
+    "The incomplete caps create requested intent clarification, not specifically missing quantity/deadline; continuation from that draft was not validated live.",
+    "No microphone, speech recognition, acoustic/noisy-shop, or live cancellation-in-flight test.",
+    "Exact replay confirms identical response and unchanged state; absence of another cloud call was not instrumented in this live run.",
+    "The synthetic calendar is September 7\u201311, 2026, not a rolling current calendar.",
+    "Single bounded run does not establish model reliability, exhaustive acceptance, performance guarantees or production authentication.",
+    "Decision API, duplicates and restart were checked against SQLite; no real purchasing or external messages were performed."
+  ],
+  "approval": "Independent spec and quality reviews approved this narrow prompt adjustment and evidence scope; broader product acceptance remains open.",
+  "persisted_workflow_session_status_counts": {
+    "applied": 1,
+    "pending": 1,
+    "rejected": 1
+  },
+  "intake_audit_provenance_consistent": true
+}
