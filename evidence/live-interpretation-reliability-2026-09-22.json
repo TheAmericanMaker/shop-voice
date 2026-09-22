@@ -1,0 +1,250 @@
+{
+  "source_commit": "eddaa9f49a886b26ab5ca605446074479e833f8b",
+  "provider_source_sha256": "2c8f1cc5b0fe9f7727f4da8b4860fd386f9670c834d6f61e17a19746b42dd9a6",
+  "model": "amazon.nova-lite-v1:0",
+  "region": "us-east-1",
+  "temperature": 0,
+  "started_at": "2026-09-22T05:54:23.303413+00:00",
+  "scope": "Repeated real SDK interpretation-adapter trials. Not browser, tool-loop or microphone acceptance.",
+  "sdk_doubles": false,
+  "fallback": false,
+  "trials": [
+    {
+      "case": "caps-partial",
+      "repeat": 1,
+      "state_seed": "empty draft",
+      "action": "unsupported",
+      "update": {
+        "intent": null,
+        "product_code": null,
+        "quantity": null,
+        "requested_day": null
+      },
+      "functional_pass": false,
+      "outcome": "safe_refusal_or_mismatch",
+      "markdown_fences_observed": false,
+      "usage": {
+        "inputTokens": 415,
+        "outputTokens": 19,
+        "totalTokens": 434
+      }
+    },
+    {
+      "case": "caps-inquiry",
+      "repeat": 1,
+      "state_seed": "empty draft",
+      "action": "unsupported",
+      "update": {
+        "intent": null,
+        "product_code": null,
+        "quantity": null,
+        "requested_day": null
+      },
+      "functional_pass": false,
+      "outcome": "safe_refusal_or_mismatch",
+      "markdown_fences_observed": false,
+      "usage": {
+        "inputTokens": 421,
+        "outputTokens": 46,
+        "totalTokens": 467
+      }
+    },
+    {
+      "case": "polos-inquiry",
+      "repeat": 1,
+      "state_seed": "empty draft",
+      "action": "update",
+      "update": {
+        "intent": "inquiry",
+        "product_code": "POLO-EMB",
+        "quantity": 1000,
+        "requested_day": "2026-09-07"
+      },
+      "functional_pass": true,
+      "outcome": "correct_extraction",
+      "markdown_fences_observed": false,
+      "usage": {
+        "inputTokens": 422,
+        "outputTokens": 49,
+        "totalTokens": 471
+      }
+    },
+    {
+      "case": "caps-bare-continuation",
+      "repeat": 1,
+      "state_seed": "offline-established create/caps; not proof of preceding live turn",
+      "functional_pass": false,
+      "outcome": "format_refusal",
+      "error_type": "InterpretationError",
+      "markdown_fences_observed": true,
+      "usage": {
+        "inputTokens": 419,
+        "outputTokens": 52,
+        "totalTokens": 471
+      }
+    },
+    {
+      "case": "caps-partial",
+      "repeat": 2,
+      "state_seed": "empty draft",
+      "action": "unsupported",
+      "update": {
+        "intent": null,
+        "product_code": null,
+        "quantity": null,
+        "requested_day": null
+      },
+      "functional_pass": false,
+      "outcome": "safe_refusal_or_mismatch",
+      "markdown_fences_observed": false,
+      "usage": {
+        "inputTokens": 415,
+        "outputTokens": 19,
+        "totalTokens": 434
+      }
+    },
+    {
+      "case": "caps-inquiry",
+      "repeat": 2,
+      "state_seed": "empty draft",
+      "action": "unsupported",
+      "update": {
+        "intent": null,
+        "product_code": null,
+        "quantity": null,
+        "requested_day": null
+      },
+      "functional_pass": false,
+      "outcome": "safe_refusal_or_mismatch",
+      "markdown_fences_observed": false,
+      "usage": {
+        "inputTokens": 421,
+        "outputTokens": 46,
+        "totalTokens": 467
+      }
+    },
+    {
+      "case": "polos-inquiry",
+      "repeat": 2,
+      "state_seed": "empty draft",
+      "action": "update",
+      "update": {
+        "intent": "inquiry",
+        "product_code": "POLO-EMB",
+        "quantity": 1000,
+        "requested_day": "2026-09-07"
+      },
+      "functional_pass": true,
+      "outcome": "correct_extraction",
+      "markdown_fences_observed": false,
+      "usage": {
+        "inputTokens": 422,
+        "outputTokens": 49,
+        "totalTokens": 471
+      }
+    },
+    {
+      "case": "caps-bare-continuation",
+      "repeat": 2,
+      "state_seed": "offline-established create/caps; not proof of preceding live turn",
+      "functional_pass": false,
+      "outcome": "format_refusal",
+      "error_type": "InterpretationError",
+      "markdown_fences_observed": true,
+      "usage": {
+        "inputTokens": 419,
+        "outputTokens": 52,
+        "totalTokens": 471
+      }
+    },
+    {
+      "case": "caps-partial",
+      "repeat": 3,
+      "state_seed": "empty draft",
+      "action": "unsupported",
+      "update": {
+        "intent": null,
+        "product_code": null,
+        "quantity": null,
+        "requested_day": null
+      },
+      "functional_pass": false,
+      "outcome": "safe_refusal_or_mismatch",
+      "markdown_fences_observed": false,
+      "usage": {
+        "inputTokens": 415,
+        "outputTokens": 19,
+        "totalTokens": 434
+      }
+    },
+    {
+      "case": "caps-inquiry",
+      "repeat": 3,
+      "state_seed": "empty draft",
+      "action": "unsupported",
+      "update": {
+        "intent": null,
+        "product_code": null,
+        "quantity": null,
+        "requested_day": null
+      },
+      "functional_pass": false,
+      "outcome": "safe_refusal_or_mismatch",
+      "markdown_fences_observed": false,
+      "usage": {
+        "inputTokens": 421,
+        "outputTokens": 46,
+        "totalTokens": 467
+      }
+    },
+    {
+      "case": "polos-inquiry",
+      "repeat": 3,
+      "state_seed": "empty draft",
+      "action": "update",
+      "update": {
+        "intent": "inquiry",
+        "product_code": "POLO-EMB",
+        "quantity": 1000,
+        "requested_day": "2026-09-07"
+      },
+      "functional_pass": true,
+      "outcome": "correct_extraction",
+      "markdown_fences_observed": false,
+      "usage": {
+        "inputTokens": 422,
+        "outputTokens": 49,
+        "totalTokens": 471
+      }
+    },
+    {
+      "case": "caps-bare-continuation",
+      "repeat": 3,
+      "state_seed": "offline-established create/caps; not proof of preceding live turn",
+      "functional_pass": false,
+      "outcome": "format_refusal",
+      "error_type": "InterpretationError",
+      "markdown_fences_observed": true,
+      "usage": {
+        "inputTokens": 419,
+        "outputTokens": 52,
+        "totalTokens": 471
+      }
+    }
+  ],
+  "trial_count": 12,
+  "functional_pass_count": 3,
+  "outcome_counts": {
+    "safe_refusal_or_mismatch": 6,
+    "correct_extraction": 3,
+    "format_refusal": 3
+  },
+  "finished_at": "2026-09-22T05:54:32.135393+00:00",
+  "limitations": [
+    "Three trials per utterance are not a statistical reliability estimate.",
+    "This uses the exact isolated eddaa9f adapter, not the uncommitted clarification-message edits.",
+    "Known draft for bare continuation is deliberately seeded offline; no claim that the live model created that draft.",
+    "Functional refusals count as failures for these supported expected inputs even when the guard correctly protects state.",
+    "No source changes, tool execution, HTTP requests, orders or approval decisions occurred in these trials."
+  ]
+}

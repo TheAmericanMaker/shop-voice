@@ -8,7 +8,25 @@ import pytest
 from strands.models import Model
 
 from shop_voice import provider
-from shop_voice.conversation import Intent, merge_update, new_conversation, reduce_offline
+from shop_voice.conversation import (
+    ConversationStatus,
+    DraftUpdate,
+    Intent,
+    merge_update,
+    new_conversation,
+    record_infeasible,
+    reduce_interpretation,
+    reduce_offline,
+)
+
+AMBIGUOUS = "Specify whether this is an inquiry or an explicit create request."
+# Asserted verbatim: the refusal text is a user-facing contract, so a silent
+# rename inside the provider must fail these tests rather than pass them.
+RESTATE = (
+    "I could not validate that interpretation. No draft changes were accepted. "
+    "Please restate the full request: inquiry or create, product, quantity, and deadline."
+)
+CLARIFY = json.dumps({"action": "unsupported", "update": {}, "issues": ["ambiguous_intent"]})
 
 
 class TextModel(Model):
@@ -335,6 +353,163 @@ def test_missing_source_fields_stay_missing():
     assert result.action == "update"
     assert draft.intent == Intent.CREATE
     assert draft.product_code is draft.quantity is draft.requested_day is None
+
+
+def test_model_cannot_claim_intent_ambiguity_for_explicit_create():
+    """Live-observed: 'Create an order for caps' drew ambiguous_intent from Nova.
+
+    The bounded grammar independently establishes CREATE and the caps product,
+    so an intent-ambiguity claim is ungrounded. The turn still refuses and the
+    draft is untouched, but the report is honest about what happened: the
+    provider's interpretation could not be validated. It must not read as a
+    short list of fields to supply, because nothing the user says was accepted
+    — answering only those fields would not advance the draft.
+    """
+    state = new_conversation(request_id="r")
+    result = run(TextModel(CLARIFY), "Create an order for caps", state)
+    assert result.action == "unsupported"
+    assert result.update == DraftUpdate()
+    assert AMBIGUOUS not in result.issues
+    assert result.issues == (RESTATE,)
+    assert merge_update(state, result.update) == state
+
+
+def test_refused_intent_promotion_reports_grounded_clarification():
+    """Live-observed: Nova promoted a caps capacity question to create intent.
+
+    Refusal stays mandatory — the grammar is evidence, not a fallback extractor.
+    The source inquiry is complete and unambiguous, so neither an intent
+    question nor a missing-field question is a true statement about the user's
+    text. The disagreement is the provider's, and the refusal says so.
+    """
+    state = new_conversation(request_id="r")
+    result = run(
+        TextModel(
+            wire(intent="create", quantity=1000, product_code="CAP-EMB", requested_day="2026-09-07")
+        ),
+        "Can we do 1000 caps by Monday?",
+        state,
+    )
+    assert result.action == "unsupported"
+    assert result.update.intent is None
+    assert AMBIGUOUS not in result.issues
+    assert result.issues == (RESTATE,)
+    assert merge_update(state, result.update) == state
+
+
+def test_refused_first_turn_recovers_only_through_full_restatement():
+    """A refusal accepts nothing, so the guidance must ask for everything.
+
+    Drives the real adapter across three turns against the persisted reducer
+    state. After the refusal the draft is still empty, so a bare follow-up that
+    answers only the fields a missing-field message would have named leaves the
+    request incomplete; a full restatement is what actually recovers.
+    """
+    s0 = new_conversation(request_id="r")
+    first = run(TextModel(CLARIFY), "Create an order for caps", s0)
+    s1 = reduce_interpretation(s0, first)
+    assert first.issues == (RESTATE,)
+    assert s1.draft == s0.draft
+    assert s1.status == ConversationStatus.NEEDS_CLARIFICATION
+
+    bare = run(TextModel(wire(quantity=20, requested_day="2026-09-11")), "20 by Friday", s1)
+    s2 = reduce_interpretation(s1, bare)
+    assert bare.action == "update"
+    assert s2.status == ConversationStatus.NEEDS_CLARIFICATION
+    assert s2.issues == ("Missing intent (inquiry or create).", "Missing product.")
+
+    full = run(
+        TextModel(
+            wire(intent="create", product_code="CAP-EMB", quantity=20, requested_day="Friday")
+        ),
+        "Create an order for 20 caps by Friday",
+        s2,
+    )
+    s3 = reduce_interpretation(s2, full)
+    assert s3.status == ConversationStatus.READY_TO_PLAN
+    assert s3.issues == ()
+    assert (s3.draft.intent, s3.draft.product_code, s3.draft.quantity, s3.draft.requested_day) == (
+        Intent.CREATE,
+        "CAP-EMB",
+        20,
+        "2026-09-11",
+    )
+
+
+def test_field_only_correction_on_create_draft_is_not_called_ambiguous():
+    """'Actually make that 18' carries no intent token, but the draft does.
+
+    Re-asking whether this is an inquiry or a create request would be false:
+    the conversation already established CREATE. The refusal stands, reported
+    as the provider disagreement it is.
+    """
+    state = reduce_offline(
+        new_conversation(request_id="r"), "Create an order for 12 caps by Tuesday"
+    )
+    result = run(TextModel(CLARIFY), "Actually make that 18", state)
+    assert result.action == "unsupported"
+    assert result.update == DraftUpdate()
+    assert AMBIGUOUS not in result.issues
+    assert result.issues == (RESTATE,)
+    assert merge_update(state, result.update) == state
+
+
+def test_stale_state_issues_do_not_change_the_refusal_message():
+    """A planner's infeasibility reason is not evidence about the user's text.
+
+    The persisted draft is complete and valid; only state.issues carries an
+    unrelated non-missing string. The refusal must not be re-routed by it into
+    asking for product, quantity and deadline the user already supplied.
+    """
+    ready = reduce_offline(
+        new_conversation(request_id="r"), "Create an order for 12 caps by Tuesday"
+    )
+    state = record_infeasible(ready, draft_revision=ready.revision, reason="Line down until Friday")
+    result = run(TextModel(CLARIFY), "Create an order for caps", state)
+    assert result.action == "unsupported"
+    assert result.update == DraftUpdate()
+    assert result.issues == (RESTATE,)
+    assert provider._ISSUES["needs_clarification"] not in result.issues
+    assert merge_update(state, result.update) == state
+
+
+@pytest.mark.parametrize(
+    "text,output",
+    [
+        ("What capacity is available?", CLARIFY),
+        ("maybe", CLARIFY),
+        ("Actually make that 18", CLARIFY),
+        ("cancel that request", wire(quantity=20)),
+        (
+            "do not cancel; make that 20",
+            json.dumps({"action": "cancel", "update": {}, "issues": []}),
+        ),
+    ],
+)
+def test_genuinely_ungrounded_intent_still_reports_ambiguity(text, output):
+    result = run(TextModel(output), text)
+    assert result.action == "unsupported"
+    assert result.issues == (AMBIGUOUS,)
+
+
+def test_caps_quantity_and_deadline_correction_from_grounded_create_draft():
+    """Offline-seeded CREATE draft, NOT the state left by a refused live turn.
+
+    reduce_offline is used to construct a draft that already holds CREATE and
+    CAP-EMB, which is how the conversation looks after the grammar accepted
+    'Create an order for caps'. A refusal never reaches this state — see
+    test_refused_first_turn_recovers_only_through_full_restatement.
+    """
+    state = reduce_offline(new_conversation(request_id="r"), "Create an order for caps")
+    result = run(TextModel(wire(quantity=20, requested_day="2026-09-11")), "20 by Friday", state)
+    draft = merge_update(state, result.update).draft
+    assert result.action == "update"
+    assert (draft.intent, draft.product_code, draft.quantity, draft.requested_day) == (
+        Intent.CREATE,
+        "CAP-EMB",
+        20,
+        "2026-09-11",
+    )
 
 
 def test_transport_failure_no_fallback_or_retry():

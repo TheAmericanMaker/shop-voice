@@ -4,9 +4,13 @@
 > Scope correction: Task 1 at baseline `efc5f8c`
 > Contest: Build, Ship, Shape: Amazon Developer Hackathon (Alexa+ simulated track + AWS Builder mini challenge)
 
-## Latest live checkpoint
+## September 22 acceptance update
 
-> **Latest live checkpoint:** [Bounded Bedrock browser/HTTP observations](evidence/live-http-2026-09-11.json) now cover a read-only polos inquiry, create/correction, reject, exact-plan approval, duplicate refusal, restart receipt recovery, and a polos infeasibility refusal. The initial prompt failed on Markdown-fenced JSON; a prompt-only adjustment succeeded without relaxing parsing. Caps clarification quality, reliability across repeated runs, microphone/noisy-shop performance, and live in-flight Stop remain open. Independent spec and quality reviews approved this narrow prompt/evidence change; the full offline suite passes 472 tests. This is not full product acceptance. Earlier Task5b-only descriptions below retain their offline evidence scope.
+The repeated live interpretation evaluation failed its functional gate: **3/12 correct extractions**, six safe refusals/disagreements, and three formatting refusals. See [the measured trials](evidence/live-interpretation-reliability-2026-09-22.json). This supersedes any inference of reliability from the earlier bounded success below. Nova Pro access was denied; no default model was changed. A separate [real Bedrock Stop/retry trial](evidence/live-stop-2026-09-22.json) passed; limitations are recorded there. Independent specification and quality reviews approved the new evidence records.
+
+## Earlier September 11 live checkpoint
+
+> **Earlier bounded live checkpoint:** [Bounded Bedrock browser/HTTP observations](evidence/live-http-2026-09-11.json) now cover a read-only polos inquiry, create/correction, reject, exact-plan approval, duplicate refusal, restart receipt recovery, and a polos infeasibility refusal. The initial prompt failed on Markdown-fenced JSON; a prompt-only adjustment succeeded without relaxing parsing. Caps clarification quality, reliability across repeated runs, microphone/noisy-shop performance, and live in-flight Stop remain open. Independent spec and quality reviews approved this narrow prompt/evidence change; the full offline suite passes 472 tests. This is not full product acceptance. Earlier Task5b-only descriptions below retain their offline evidence scope.
 
 ## Reviewed Task5b checkpoint — offline provider integration
 

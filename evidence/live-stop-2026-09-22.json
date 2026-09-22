@@ -1,0 +1,31 @@
+{
+  "source_commit": "eddaa9f49a886b26ab5ca605446074479e833f8b",
+  "started_at": "2026-09-22T05:30:19.511106+00:00",
+  "provider": "bedrock",
+  "model": "amazon.nova-lite-v1:0",
+  "region": "us-east-1",
+  "sdk_doubles": false,
+  "artificial_delays": false,
+  "instrumentation": "Read-only botocore send/response event observer; only phase, monotonic time, PID and HTTP status stored privately.",
+  "worker_reaped_before_confirmation": true,
+  "stop_status": "stopped",
+  "stop_message_visible": "Stopped execution. Draft intake may remain. Retry the exact message; restore before deliberate correction.",
+  "completed_bedrock_response_before_stop": true,
+  "model_send_events_before_stop": 2,
+  "exact_pending_payload_preserved": true,
+  "no_late_canonical_writes_observation_seconds": 2.2,
+  "no_late_canonical_writes": true,
+  "retry_http_status": 200,
+  "retry_reached_real_provider_and_review": true,
+  "page_errors": [],
+  "status": "passed",
+  "finished_at": "2026-09-22T05:30:31.112595+00:00",
+  "scope": "One live Chromium Stop-and-retry trial against isolated source eddaa9f. No simulated model or injected delay.",
+  "limitations": [
+    "No claim that cancellation rolls back a committed decision. This trial stopped preparation, not postcommit narration.",
+    "A before-send event proves the client attempted the next Bedrock request; it does not prove the cloud aborted that request or stopped billing when the local worker was terminated.",
+    "The 2.2-second snapshot comparison is an observation window, not a power-loss or indefinite no-write guarantee.",
+    "Microphone and noisy-shop behavior were not tested.",
+    "Independent specification and quality reviews approved this record; checks included agreement with the private run summary, observer events and isolated source."
+  ]
+}
