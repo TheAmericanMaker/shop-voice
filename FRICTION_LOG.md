@@ -1,6 +1,6 @@
 # Friction Log — Shop Voice
 
-Optional submission draft, **not the mandatory [Product Feedback](docs/submission/PRODUCT_FEEDBACK.md)**. Each entry uses the six fields requested by the event. Approval is required before pasting it into the submission. Severity describes observed integration impact, not an invented incident count.
+SDK and tooling friction observed during the Sep 10–22, 2026 build. It was drafted for a hackathon entry that was never submitted; the related [Product Feedback draft](docs/archive/submission/PRODUCT_FEEDBACK.md) is archived. Each entry uses six fields. Severity describes observed integration impact, not an invented incident count.
 
 ## 1. Separate structured worker results from narration
 

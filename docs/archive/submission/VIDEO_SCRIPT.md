@@ -1,5 +1,7 @@
 # Demo script — working draft
 
+> **Archived:** drafts for a hackathon entry that was never submitted; kept as a historical record.
+
 **Not recorded or published.** Target a narration-only screen demo shorter than three minutes. Preserve time for actual UI transitions; measure the finished export rather than assuming this timing. Do not claim microphone input when the capture uses typing. Obtain approval before a public upload.
 
 Each captured segment must show its provider mode. A deterministic offline segment is acceptable only when labelled as such; it must not masquerade as live Bedrock. For live capture, freeze a verified model/configuration and source revision first. Do not select only successful takes and infer reliability from them.

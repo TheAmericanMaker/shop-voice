@@ -1,5 +1,7 @@
 # Shop Voice — draft submission story
 
+> **Archived:** drafts for a hackathon entry that was never submitted; kept as a historical record.
+
 **Not published. Reconcile this draft with the final demo and evidence before pasting.**
 
 ## Know what fits. Approve what changes.

@@ -1,8 +1,10 @@
 # Submission readiness — Shop Voice
 
+> **Archived:** drafts for a hackathon entry that was never submitted; kept as a historical record.
+
 **Draft; not submitted. Rules checked September 22, 2026.**
 
-Primary track: **Alexa+ — simulated-experience path**. Mini challenge: **AWS Builder**. Repository remains private; do not make it public merely for this event.
+Primary track: **Alexa+ — simulated-experience path**. Mini challenge: **AWS Builder**. The repository was private at the time.
 
 ## Verified requirements
 
@@ -14,7 +16,7 @@ Primary track: **Alexa+ — simulated-experience path**. Mini challenge: **AWS B
 | Invitations expire after seven days | [Official FAQ](https://amazonappdev2026.devpost.com/details/faqs): invite near submission and verify acceptance; re-send expired invitations. Do not invite weeks early. |
 | Demo video must be publicly visible on YouTube or Vimeo; target less than three minutes | Rules, demonstration video requirements. Narration-only screen capture is suitable; camera footage is not required. Public upload remains an explicit approval gate. |
 | English submission materials; working setup instructions | Rules, Language and Functionality requirements. See [judge instructions](JUDGING.md). |
-| Required Product Feedback for each tool/API/SDK | Five questions in rules; [draft answers](PRODUCT_FEEDBACK.md). Separate from the optional [friction log](../../FRICTION_LOG.md). |
+| Required Product Feedback for each tool/API/SDK | Five questions in rules; [draft answers](PRODUCT_FEEDBACK.md). Separate from the optional [friction log](../../../FRICTION_LOG.md). |
 | AWS Builder | Identify this mini challenge on the form and describe AWS services in Product Feedback. Bedrock and Strands are already integrated; no additional service is needed merely for eligibility. |
 | Keep the project available for judging through November 20, 2026 | Rules, Judging Period and testing-access requirements. Preserve judge repository access and the video. |
 
@@ -26,14 +28,14 @@ Recheck the rules and FAQ within 48 hours of submission. The rules include a Sep
 - [Story](STORY.md): draft project description; not yet pasted into Devpost.
 - [Product Feedback](PRODUCT_FEEDBACK.md): required five-question format plus AWS Builder answer and optional feature requests.
 - [Video script](VIDEO_SCRIPT.md): narration and capture plan; not a finished video.
-- [Friction log](../../FRICTION_LOG.md): retained observations in the six requested fields.
+- [Friction log](../../../FRICTION_LOG.md): retained observations in the six requested fields.
 
 ## Acceptance and release gates
 
-**September 22:** repeated Nova Lite interpretation passed only 3 of 12 supported-input trials; six safe refusals/disagreements and three formatting failures block live reliability acceptance. The [trial record](../../evidence/live-interpretation-reliability-2026-09-22.json) is a small sample, not a statistical estimate. A separate [live Stop trial](../../evidence/live-stop-2026-09-22.json) passed, with no claim about cloud-side cancellation or billing. Independent specification and quality reviews approved these new records.
+**September 22:** repeated Nova Lite interpretation passed only 3 of 12 supported-input trials; six safe refusals/disagreements and three formatting failures block live reliability acceptance. The [trial record](../../../evidence/live-interpretation-reliability-2026-09-22.json) is a small sample, not a statistical estimate. A separate [live Stop trial](../../../evidence/live-stop-2026-09-22.json) passed, with no claim about cloud-side cancellation or billing. Independent specification and quality reviews approved these new records.
 
 - Offline tests and real-browser recovery are evidence for the deterministic mode, not live-model reliability.
-- The initial live record is [September 11 bounded evidence](../../evidence/live-http-2026-09-11.json). Subsequent tests exposed inconsistent model intent and Markdown-fenced output on valid requests. Do not market the single successful sequence as a reliability guarantee.
+- The initial live record is [September 11 bounded evidence](../../../evidence/live-http-2026-09-11.json). Subsequent tests exposed inconsistent model intent and Markdown-fenced output on valid requests. Do not market the single successful sequence as a reliability guarantee.
 - Capture each video beat against a known source revision. Label offline versus Bedrock mode visibly. Do not substitute an offline run for a failed live run without that disclosure.
 - Approval binds the displayed draft and exact proposal/session to fresh state. Draft intake occurs before approval; it is not an accepted job. Procurement tasks do not increase inventory.
 - Browser speech capture is experimental; noisy-shop or hands-free performance has not been verified. A physical trial still requires the operator.

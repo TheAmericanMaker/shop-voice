@@ -1,5 +1,7 @@
 # Spike Verdict — Shop Voice
 
+> **Historical engineering record** from the Sep 10–22, 2026 build ("Task N" labels are internal build steps). Test counts are as of each checkpoint; the current suite has 483 tests. See [README.md](README.md) for current status.
+
 > Historical spike: September 10, 2026
 > Scope correction: Task 1 at baseline `efc5f8c`
 > Contest: Build, Ship, Shape: Amazon Developer Hackathon (Alexa+ simulated track + AWS Builder mini challenge)

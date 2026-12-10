@@ -1,5 +1,7 @@
 # Judge testing instructions
 
+> **Archived:** drafts for a hackathon entry that was never submitted; kept as a historical record.
+
 **Shop Voice is a simulated Alexa+ experience, not an Alexa deployment.** This path runs locally in a browser. The default demo uses deterministic interpretation and a real Strands tool loop; it does not require AWS credentials, spend money, purchase materials, or send messages.
 
 ## Prerequisites and setup
