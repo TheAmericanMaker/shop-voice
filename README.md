@@ -1,32 +1,36 @@
 # Shop Voice
 
-A **request-driven offline workflow prototype** for a voice-first small-production-shop assistant, built for the **Build, Ship, Shape: Amazon Developer Hackathon** (Alexa+ simulated-experience track + AWS Builder mini challenge).
+A governed voice agent for small production shops. An operator asks about a rush order by voice or text. The agent checks whether the order fits the shop's schedule, proposes a plan, and applies only the exact plan a human approved, exactly once.
 
-The local HTTP route interprets a limited caps/polos grammar, validates the draft against a synthetic shop calendar, and runs explicit create requests through a real Strands eight-tool loop, SQLite persistence, and a human interrupt. Offline interpretation is the default; an operator can now configure Bedrock for the same route. That integration has SDK-double coverage and an initial bounded live Bedrock browser/HTTP run; see the scope and limitations below. The separate operator/evidence CLI retains its fixed 90-cap Friday fixture.
+**Status:** built Sep 10–22, 2026 during the Amazon Developer Hackathon window ("Build, Ship, Shape"); **not submitted** and unrelated to any other "ShopVoice" project in that event. It is a simulated Alexa+ experience (browser speech), not a deployed Alexa Skill. It is a prototype and uses synthetic shop data only.
 
-## September 22 acceptance update
+## Architecture
 
-**The live-model reliability gate failed.** In [12 real Nova Lite interpretation trials](evidence/live-interpretation-reliability-2026-09-22.json), three produced the expected extraction, six refused or disagreed, and three returned fenced output. These are three trials per utterance, not a statistical reliability estimate. The strict adapter protected the boundary, but a safe refusal is still a functional failure for these supported inputs. Nova Pro attempts were denied; no model switch or fallback was made.
+- **Voice/text intake → bounded grammar.** Browser speech or typed text is interpreted against a narrow caps/polos order grammar. A deterministic offline interpreter is the default, and Amazon Bedrock is optional. A strict adapter refuses model output that does not fit the grammar instead of guessing.
+- **8-tool Strands agent → exact-plan human approval.** A [Strands](https://strandsagents.com) agent with eight shop tools (intake, orders, inventory, capacity, blockers, scheduling, communications, apply) proposes a plan and pauses on a human interrupt. Approval is bound to the displayed proposal's SHA-256 hash and session, rechecked against current state, and committed atomically in SQLite.
+- **Supervised execution limits, restart-safe receipts.** Each HTTP operation runs in a supervised worker with tool, iteration and time limits plus an explicit Stop. Committed decisions leave receipts that survive server restarts and can be read back without replaying the decision.
 
-A separate [live Stop-and-retry trial](evidence/live-stop-2026-09-22.json) passed against isolated `eddaa9f`: the local worker was reaped before confirmation and exact retry reached review. This does not prove remote cancellation/billing cessation or live postcommit cancellation. Microphone/noisy-shop acceptance remains open. Independent specification and quality reviews approved the new evidence records, CI configuration and submission drafts. The refusal-guidance repair also passed independent specification and quality review: known intent now receives an honest full-request restatement message without accepting any refused fields. This changes guidance, not model reliability.
+## Quick start (offline, no AWS account needed)
 
-The [offline judge walkthrough](docs/submission/JUDGING.md) was checked in real Chromium after a clean locked install, except for its server-restart beat. Restart recovery has separate automated-test coverage; the exact documented restart sequence was not exercised in this browser run. [Submission drafts and verified rules](docs/submission/READINESS.md) are prepared, not submitted; the rules permit the repository to remain private with judge access.
+Requires Linux, Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 
-## Earlier September 11 checkpoint
+```bash
+uv sync --locked
+uv run python -m shop_voice.web --runtime-dir "$HOME/.local/state/shop-voice/demo"
+# open http://127.0.0.1:8765
+```
 
-> **Earlier bounded live checkpoint:** [Bounded Bedrock browser/HTTP observations](evidence/live-http-2026-09-11.json) now cover a read-only polos inquiry, create/correction, reject, exact-plan approval, duplicate refusal, restart receipt recovery, and a polos infeasibility refusal. The initial prompt failed on Markdown-fenced JSON; a prompt-only adjustment succeeded without relaxing parsing. Caps clarification quality, reliability across repeated runs, microphone/noisy-shop performance, and live in-flight Stop remain open. Independent spec and quality reviews approved this narrow prompt/evidence change; the full offline suite passes 472 tests. This is not full product acceptance. Earlier Task5b-only descriptions below retain their offline evidence scope.
+Type `Create an order for 12 polos by Tuesday`, inspect the proposed schedule changes, then select **Approve** or **Reject**. More prompts are listed under [Offline demo details](#offline-demo-details).
 
-**Task 5b provider integration passes offline verification and independent spec/quality review; live product/release gates remain open.** See [SPIKE_VERDICT.md](SPIKE_VERDICT.md) for current evidence scope and the separate historical spike record.
+Tests: `uv run pytest` runs **483 offline tests**. CI runs them on every push and pull request; they make no Bedrock calls.
 
-- A feasible create request reserves a labelled **draft intake**, not an accepted job, before approval. Inquiries and incomplete requests can persist conversation metadata but do not write canonical orders, proposals, schedule, procurement or domain audit. Rejecting or cancelling after intake retains that draft; rejection leaves schedule and procurement/inventory unchanged **from the interrupted state**.
-- The browser now sends the displayed proposal's full hash and session identity. Offline checks exercise exact review binding, SQLite decision races, terminal rejection, stale-state refusal, in-process/fresh-process resume, and server reconstruction with the same runtime directory. Browser rendering and live-provider behavior are not established by these tests.
-- At the reviewed Task5b checkpoint, the offline suite passed **471 tests**, including bounded planning/validation, exact approval binding, conversations, distinct HTTP inputs, corrections/cancellation, concurrent preparation/decision boundaries and real-process restart recovery. No failures are hidden with `xfail`. Renewed independent spec and quality reviews passed. After the worker-result transport repair, separate real-Chromium runs passed six recovery scenarios with no page errors and three Stop scenarios; microphone and live-provider validation remain separate.
-- The corrected synthetic fixture and revision-advancing intake change current proposal hashes. Historical Bedrock reports below were not regenerated and do not validate the repaired planner or approval boundary.
-- Stored [Bedrock approval](evidence/bedrock-approval.json) and [rejection](evidence/bedrock-rejection.json) reports cover separate fixed-scenario CLI runs. They are **not live Bedrock UI evidence**, nor proof of schedule feasibility. The default web route remains offline; configured Bedrock uses the new adapter and requires separate live validation.
-- Speech recognition/synthesis are browser-dependent simulation features. The noise toggle changes guidance only; hold-to-talk and real-shop acoustic reliability are not verified.
-- **Execution limits:** the SDK enforces operator-owned limits of 16 tool attempts, 16 model iterations, three invalid calls and a 60-second cooperative deadline per invocation. HTTP preparation/decision workers additionally have a 60-second supervised deadline: terminate, kill if necessary, and reap before responding. Committed decisions remain authoritative after timeout or abnormal exit, including exit code 1 without an explicit refusal. Direct SDK/operator CLIs remain cooperative-only. Explicit browser Stop is connected to an operation-bound supervisor capability. New conversation and disconnect only detach the view; neither implicitly cancels execution. Live integration and microphone QA remain outstanding.
+## Live model finding: Amazon Nova Lite
 
-Publication remains a separate approval gate; this repair task does not authorize a public-repository change or submission. Required Product Feedback is separate from the optional [friction log](FRICTION_LOG.md); neither is complete submission evidence here.
+- **3 of 12 correct.** In 12 live Nova Lite interpretation trials (4 supported utterances × 3 repeats), 3 produced the correct extraction, all of them for the polos inquiry. Every caps utterance failed. In six trials the model labelled a supported request `unsupported` with no fields, and three returned Markdown-fenced output that the strict parser rejected ([trial record](evidence/live-interpretation-reliability-2026-09-22.json)).
+- **The boundary held.** Every failure ended as a refusal, never as a wrong order. No fields were invented and nothing fell back silently to offline mode. These trials exercised the interpretation adapter only, not the tool loop. A separate [live Stop-and-retry trial](evidence/live-stop-2026-09-22.json) passed.
+- **What it implies:** with this model and prompt, live voice intake is not reliable enough to use. The guardrails turn model errors into refusals, not wrong orders, but refusing a valid request is still a functional failure. Three trials per utterance is a small sample, not a statistical estimate. The next steps would be a stronger model or constrained output and a larger eval set.
+
+Not claimed: microphone or noisy-shop reliability, authentication, multi-tenancy or production operations. This is a trusted, local, single-operator prototype.
 
 ## Configured provider integration (offline verified; live evidence pending)
 
@@ -66,7 +70,7 @@ full-state CAS is checked again before commit. The bounded supported grammar
 still constrains accepted fields and intent; this is not general natural-language
 understanding. Independent integration spec and quality reviews passed; fresh live evidence remains open.
 
-## Run the offline conversation demo
+## Offline demo details
 
 ```bash
 uv sync --locked
@@ -180,7 +184,7 @@ uv run python -m pytest tests/test_approval_contract.py tests/test_restart_recov
 # Request interpretation, HTTP, retry and preparation integration (offline)
 uv run python -m pytest tests/test_web_contract.py tests/test_conversation_http.py tests/test_conversation_workflow.py -v
 
-# Last independently run suite: 483 passed
+# Full suite: 483 tests
 uv run python -m pytest -q -o addopts='' --tb=short
 uv run ruff check .
 uv run ruff format --check .
@@ -188,9 +192,37 @@ uv run ruff format --check .
 
 The HTTP/domain contract tests use real ephemeral loopback servers and isolated SQLite stores. Approval tests also inject state races and SDK failures. Restart checks launch three separate real `shop_voice.web` processes on ephemeral loopback ports with the same persistent runtime (flag and environment forms); each process is stopped in `finally`. Separate fresh interpreters exit immediately after domain commit or session registration to verify public result recovery, explicit fixture recovery, and exact-payload conversation start retry without duplicate intake. A separate check proves a new HTTP conversation does not recover an unrelated unpublished fixture. JSON shape/type tests require 400 with no canonical writes, including list/dict decision values that formerly disconnected the socket. Evidence-CLI tests intercept cloud boundaries to check argument passing, or substitute deterministic provider constants and execute the actual CLI subprocess; temporary reports identify that offline provider. None calls Bedrock or hides defects with `xfail`. Historical evidence files remain unchanged. These checks do not substitute for browser QA.
 
+## Development log
+
+Acceptance history recorded during the Sep 10–22 build. It is kept for transparency; the sections above describe the current state.
+
+### September 22 acceptance update
+
+**The live-model reliability gate failed.** In [12 real Nova Lite interpretation trials](evidence/live-interpretation-reliability-2026-09-22.json), three produced the expected extraction, six refused or disagreed, and three returned fenced output. These are three trials per utterance, not a statistical reliability estimate. The strict adapter protected the boundary, but a safe refusal is still a functional failure for these supported inputs. Nova Pro attempts were denied; no model switch or fallback was made.
+
+A separate [live Stop-and-retry trial](evidence/live-stop-2026-09-22.json) passed against isolated `eddaa9f`: the local worker was reaped before confirmation and exact retry reached review. This does not prove remote cancellation/billing cessation or live postcommit cancellation. Microphone/noisy-shop acceptance remains open. Independent specification and quality reviews approved the new evidence records, CI configuration and submission drafts. The refusal-guidance repair also passed independent specification and quality review: known intent now receives an honest full-request restatement message without accepting any refused fields. This changes guidance, not model reliability.
+
+The [offline walkthrough](docs/archive/submission/JUDGING.md) was checked in real Chromium after a clean locked install, except for its server-restart beat. Restart recovery has separate automated-test coverage; the exact documented restart sequence was not exercised in this browser run. [Submission drafts](docs/archive/submission/READINESS.md) were prepared but never submitted.
+
+### Earlier September 11 checkpoint
+
+> **Earlier bounded live checkpoint:** [Bounded Bedrock browser/HTTP observations](evidence/live-http-2026-09-11.json) now cover a read-only polos inquiry, create/correction, reject, exact-plan approval, duplicate refusal, restart receipt recovery, and a polos infeasibility refusal. The initial prompt failed on Markdown-fenced JSON; a prompt-only adjustment succeeded without relaxing parsing. Caps clarification quality, reliability across repeated runs, microphone/noisy-shop performance, and live in-flight Stop remain open. Independent spec and quality reviews approved this narrow prompt/evidence change; the full offline suite passed at that checkpoint. This is not full product acceptance. Earlier provider-integration descriptions below retain their offline evidence scope.
+
+**Provider-integration checkpoint: offline verification and independent spec/quality review passed; live product/release gates remained open.** See [SPIKE_VERDICT.md](SPIKE_VERDICT.md) for current evidence scope and the separate historical spike record.
+
+- A feasible create request reserves a labelled **draft intake**, not an accepted job, before approval. Inquiries and incomplete requests can persist conversation metadata but do not write canonical orders, proposals, schedule, procurement or domain audit. Rejecting or cancelling after intake retains that draft; rejection leaves schedule and procurement/inventory unchanged **from the interrupted state**.
+- The browser now sends the displayed proposal's full hash and session identity. Offline checks exercise exact review binding, SQLite decision races, terminal rejection, stale-state refusal, in-process/fresh-process resume, and server reconstruction with the same runtime directory. Browser rendering and live-provider behavior are not established by these tests.
+- At that checkpoint the full offline suite passed, including bounded planning/validation, exact approval binding, conversations, distinct HTTP inputs, corrections/cancellation, concurrent preparation/decision boundaries and real-process restart recovery. No failures are hidden with `xfail`. Renewed independent spec and quality reviews passed. After the worker-result transport repair, separate real-Chromium runs passed six recovery scenarios with no page errors and three Stop scenarios; microphone and live-provider validation remain separate.
+- The corrected synthetic fixture and revision-advancing intake change current proposal hashes. Historical Bedrock reports below were not regenerated and do not validate the repaired planner or approval boundary.
+- Stored [Bedrock approval](evidence/bedrock-approval.json) and [rejection](evidence/bedrock-rejection.json) reports cover separate fixed-scenario CLI runs. They are **not live Bedrock UI evidence**, nor proof of schedule feasibility. The default web route remains offline; configured Bedrock uses the new adapter and requires separate live validation.
+- Speech recognition/synthesis are browser-dependent simulation features. The noise toggle changes guidance only; hold-to-talk and real-shop acoustic reliability are not verified.
+- **Execution limits:** the SDK enforces operator-owned limits of 16 tool attempts, 16 model iterations, three invalid calls and a 60-second cooperative deadline per invocation. HTTP preparation/decision workers additionally have a 60-second supervised deadline: terminate, kill if necessary, and reap before responding. Committed decisions remain authoritative after timeout or abnormal exit, including exit code 1 without an explicit refusal. Direct SDK/operator CLIs remain cooperative-only. Explicit browser Stop is connected to an operation-bound supervisor capability. New conversation and disconnect only detach the view; neither implicitly cancels execution. Live integration and microphone QA remain outstanding.
+
+SDK and tooling observations are kept in the [friction log](FRICTION_LOG.md).
+
 ## Prior-work disclosure
 
-Shop Voice is fresh code for this contest. The domain (small embroidery/decorated-apparel production shops) and the governance pattern (hash-bound approval, restart-safe resume) are informed by the author's earlier [Production Orchestrator](https://github.com/TheAmericanMaker/production-orchestrator) work; no code, prompts, UI, assets, schema, data, or fixtures are reused.
+Shop Voice was written from scratch during the hackathon window. The domain (small embroidery/decorated-apparel production shops) and the governance pattern (hash-bound approval, restart-safe resume) are informed by the author's earlier [Production Orchestrator](https://github.com/TheAmericanMaker/production-orchestrator) work; no code, prompts, UI, assets, schema, data, or fixtures are reused.
 
 ## License
 

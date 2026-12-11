@@ -1,5 +1,7 @@
 # Product Feedback — draft for owner approval
 
+> **Archived:** drafts for a hackathon entry that was never submitted; kept as a historical record.
+
 This is the **required Product Feedback draft**, separate from optional friction entries. It describes observed implementation work, not a claim that the owner personally experienced every step. Reconcile the final tool list and approve the wording before submission.
 
 ## Amazon Bedrock / Amazon Nova

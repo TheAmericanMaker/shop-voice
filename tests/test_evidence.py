@@ -34,7 +34,7 @@ SENSITIVE_PATTERNS = [
     r"/home/",
     r"aws_profile",
     r"session_id",
-    r"production-orchestrator-bedrock",
+    r"\b[\w-]+-bedrock\b",  # named AWS CLI profiles
 ]
 
 

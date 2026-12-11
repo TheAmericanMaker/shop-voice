@@ -1,7 +1,7 @@
 [project]
 name = "shop-voice"
 version = "0.0.1"
-description = "Voice-first assistant for small production shops (Amazon Developer Hackathon spike)"
+description = "Governed voice agent for small production shops: Strands + Bedrock, human-approved plans"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
