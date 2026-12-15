@@ -220,6 +220,10 @@ The [offline walkthrough](docs/archive/submission/JUDGING.md) was checked in rea
 
 SDK and tooling observations are kept in the [friction log](FRICTION_LOG.md).
 
+## How It Was Built
+
+Shop Voice was designed, specified, and reviewed by James Sesler, who also owns its testing and releases. AI coding agents wrote much of the implementation. [`SPIKE_VERDICT.md`](SPIKE_VERDICT.md) and the [Development log](#development-log) record the acceptance checkpoints of the Sep 10–22 build, including the independent specification and quality reviews noted there and the live-model gate that failed. The measured live trials are kept in [`evidence/`](evidence/), and SDK and tooling friction in [`FRICTION_LOG.md`](FRICTION_LOG.md). CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs Ruff lint, a Ruff format check, the offline test suite and a whitespace check on pull requests and pushes to `main`.
+
 ## Prior-work disclosure
 
 Shop Voice was written from scratch during the hackathon window. The domain (small embroidery/decorated-apparel production shops) and the governance pattern (hash-bound approval, restart-safe resume) are informed by the author's earlier [Production Orchestrator](https://github.com/TheAmericanMaker/production-orchestrator) work; no code, prompts, UI, assets, schema, data, or fixtures are reused.
