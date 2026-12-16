@@ -1,5 +1,7 @@
 # Shop Voice
 
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 A governed voice agent for small production shops. An operator asks about a rush order by voice or text. The agent checks whether the order fits the shop's schedule, proposes a plan, and applies only the exact plan a human approved, exactly once.
 
 **Status:** built Sep 10–22, 2026 during the Amazon Developer Hackathon window ("Build, Ship, Shape"); **not submitted** and unrelated to any other "ShopVoice" project in that event. It is a simulated Alexa+ experience (browser speech), not a deployed Alexa Skill. It is a prototype and uses synthetic shop data only.
